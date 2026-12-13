@@ -107,10 +107,12 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     // never accept a late Google result, even if the LLM finished first.
     let previewSequence = 0;
     const previewRequests = new Map();
-    async function requestPageTranslation(message, batch, textToNodes) {
+    async function requestPageTranslation(message, batch, textToNodes, onItemApplied = null) {
         const generation = state.generation;
         const requestId = `${generation}:${++previewSequence}`;
-        previewRequests.set(requestId, { generation, batch, textToNodes });
+        previewRequests.set(requestId, {
+            generation, batch, textToNodes, streamedIndices: new Set(), onItemApplied
+        });
         try {
             return await safeSendMessage({ ...message, previewRequestId: requestId });
         } finally {
@@ -134,6 +136,28 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (applied) {
             pending.previewApplied = true;
             showStatusBadge('🔄 Google仮訳を表示中・LLM翻訳中', 'translating', 'preview');
+        }
+    }
+
+    /**
+     * PLaMo 等の個別推論モデルから 1 件ずつ確定訳が届いた際、バッチ全体の完了を待たずに即 DOM へ反映する。
+     */
+    function receiveTranslationItems(message) {
+        const pending = previewRequests.get(message.requestId);
+        if (!pending || !isCurrentGeneration(pending.generation) || !Array.isArray(message.entries)) return;
+        for (const entry of message.entries) {
+            if (!Number.isInteger(entry.index)) continue;
+            const item = pending.batch[entry.index];
+            if (!item || !isSafeTranslationText(entry.text)) continue;
+            if (item.cacheKey) state.translatedTextCache.set(item.cacheKey, entry.text);
+            const nodes = pending.textToNodes?.get(item.cacheKey) || [item];
+            for (const { node } of nodes) {
+                applyTranslationToNode(node, entry.text, item.text, false);
+            }
+            if (!pending.streamedIndices.has(entry.index)) {
+                pending.streamedIndices.add(entry.index);
+                pending.onItemApplied?.(entry.index);
+            }
         }
     }
 
@@ -735,6 +759,55 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     function normalizeContextParallelism(value) {
         return Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 6 ? Number(value) : 3;
     }
+    function getViewportBand(item, viewportHeight) {
+        const el = item?.node?.parentElement;
+        if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+        const rect = el.getBoundingClientRect();
+        if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0)) return null;
+        if (rect.bottom >= 0 && rect.top <= viewportHeight) return 0;
+        if (rect.bottom >= -viewportHeight && rect.top <= viewportHeight * 2) return 1;
+        return 2;
+    }
+
+    /**
+     * 現在表示中のビューポート内（帯域 0）→ 近傍 ±1 画面（帯域 1）→ その他（帯域 2）の順に安定ソートする。
+     * UI グループ（@group-N）や文脈ブロック（item.group）のまとまりは維持する。
+     */
+    function prioritizeViewportItems(items) {
+        if (!Array.isArray(items) || items.length <= 1) return items;
+        const vh = typeof window !== 'undefined' ? Number(window.innerHeight) : 0;
+        if (!Number.isFinite(vh) || vh <= 0) return items;
+
+        let hasAnyRect = false;
+        const rawBands = items.map(item => {
+            const band = getViewportBand(item, vh);
+            if (band !== null) hasAnyRect = true;
+            return band;
+        });
+        if (!hasAnyRect) return items;
+
+        const groupBand = new Map();
+        for (let i = 0; i < items.length; i++) {
+            const band = rawBands[i] ?? 2;
+            const roleMatch = typeof items[i].role === 'string' && items[i].role.match(/@(group-\d+)$/);
+            const gKey = items[i].group || (roleMatch ? roleMatch[1] : null);
+            if (gKey) {
+                const prev = groupBand.get(gKey);
+                if (prev === undefined || band < prev) groupBand.set(gKey, band);
+            }
+        }
+
+        return items
+            .map((item, idx) => {
+                const roleMatch = typeof item.role === 'string' && item.role.match(/@(group-\d+)$/);
+                const gKey = item.group || (roleMatch ? roleMatch[1] : null);
+                const band = gKey && groupBand.has(gKey) ? groupBand.get(gKey) : (rawBands[idx] ?? 2);
+                return { item, idx, band };
+            })
+            .sort((a, b) => (a.band - b.band) || (a.idx - b.idx))
+            .map(x => x.item);
+    }
+
     function planTranslationBatches(items, maxChars) {
         if (!state.contextAwareParallel) return chunkByChars(items, maxChars);
         // Stay under Gemini's internal 3000-character split; keep oversized
@@ -914,7 +987,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         });
 
         const maxChars = batchMaxChars === 0 ? Infinity : batchMaxChars;
-        let batches = planTranslationBatches(uniqueItems, maxChars);
+        let batches = planTranslationBatches(prioritizeViewportItems(uniqueItems), maxChars);
         if (Number.isFinite(maxApiBatches)) batches = batches.slice(0, maxApiBatches);
 
         const pageContext = getPageContext();
@@ -1064,9 +1137,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 throw new Error('翻訳可能なテキストが見つかりませんでした');
             }
 
-            // 文字数ベースで動的バッチ分割
+            // ビューポート内要素を先頭へ優先配置してから文字数ベースで動的バッチ分割
             const maxChars = batchMaxChars === 0 ? Infinity : batchMaxChars;
-            const batches = planTranslationBatches(uniqueItems, maxChars);
+            const prioritizedItems = prioritizeViewportItems(uniqueItems);
+            const batches = planTranslationBatches(prioritizedItems, maxChars);
             let processed = 0;
 
             const CONCURRENCY_LIMIT = state.contextAwareParallel ? normalizeContextParallelism(state.contextParallelism) : 3;
@@ -1086,11 +1160,20 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 if (!isCurrentGeneration(generation)) return null;
                 const texts = batch.map(item => item.text);
                 const roles = batch.map(item => item.role || 'body');
+                let streamedInBatch = 0;
+                const onStreamedItem = () => {
+                    if (!isCurrentGeneration(generation)) return;
+                    streamedInBatch++;
+                    processed++;
+                    const percent = Math.min(99, Math.round((processed / total) * 100));
+                    showStatusBadge(`🔄 ${percent}%`, 'translating');
+                    if (onProgress) onProgress(processed, total);
+                };
                 let response;
                 try {
                     response = await requestPageTranslation({
                         type: 'TRANSLATE', texts, roles, pageContext: contextForBatch(batch, pageContext), targetLang, host: location.hostname
-                    }, batch, textToNodes);
+                    }, batch, textToNodes, onStreamedItem);
                 } catch (e) {
                     contentLogger.error(`バッチ${batchIndex}送信失敗: ${e.message}`);
                     translationError ||= e.message;
@@ -1122,7 +1205,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     }
                 }
                 domAccumMs += performance.now() - domStart;
-                processed += batch.length;
+                processed += Math.max(0, batch.length - streamedInBatch);
                 const percent = Math.round((processed / total) * 100);
                 if (processed >= total) {
                     showStatusBadge('🔄 仕上げ中...', 'translating');
@@ -1738,6 +1821,11 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (message.type === 'TRANSLATION_PREVIEW') {
             receiveTranslationPreview(message);
+            sendResponse({ success: true });
+            return false;
+        }
+        if (message.type === 'TRANSLATION_ITEM') {
+            receiveTranslationItems(message);
             sendResponse({ success: true });
             return false;
         }

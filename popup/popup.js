@@ -307,6 +307,10 @@ async function loadSettings() {
 
         if (provider === 'lmstudio') {
             await loadLMStudioModels(result.lmstudioModel);
+            // オンデマンドルーター利用時、ポップアップを開いた時点で裏でモデルを事前ロードしておく
+            if (/(?:^|[/_-])plamo-3-translate(?:$|[.:/_-])/i.test(elements.lmstudioModelSelect.value || result.lmstudioModel || '')) {
+                chrome.runtime.sendMessage({ type: 'PREWARM_LOCAL_MODEL' }).catch(() => {});
+            }
         }
         if (provider === 'lolipop') {
             await loadLolipopModels(result.lolipopApiKey, result.lolipopModel);
@@ -450,6 +454,7 @@ async function loadGeminiModels(apiKey, savedModel) {
  * ローカルAPI のモデル一覧を取得してドロップダウンを構築する
  */
 const LMSTUDIO_FALLBACK_MODELS = [
+    { id: 'plamo-3-translate-0.8b', name: 'PLaMo 3 Translate 0.8B (高速ローカル翻訳)' },
     { id: 'gemitrans-gemma4-e2b', name: 'Gemma 4 E2B QAT (GTX 1080 high-speed)' },
     { id: 'gemitrans-hymt2-1.8b', name: 'Hy-MT2 1.8B (GTX 1080 high-speed)' },
     { id: 'gemitrans-gemma4', name: 'Gemma 4 26B A4B (GTX 1080 optimized)' },
@@ -490,7 +495,8 @@ async function loadLMStudioModels(savedModel) {
         if (savedModel && [...select.options].some(o => o.value === savedModel)) {
             select.value = savedModel;
         } else {
-            const preferred = [...select.options].find(o => /gemitrans-gemma4-e2b/i.test(o.value))
+            const preferred = [...select.options].find(o => /(?:^|[/_-])plamo-3-translate(?:$|[.:/_-])/i.test(o.value))
+                || [...select.options].find(o => /gemitrans-gemma4-e2b/i.test(o.value))
                 || [...select.options].find(o => /gemitrans-hymt2-1\.8b/i.test(o.value))
                 || [...select.options].find(o => /gemitrans-gemma4/i.test(o.value))
                 || [...select.options].find(o => /hy[-_]?mt2.*1\.8b.*4bit/i.test(o.value))

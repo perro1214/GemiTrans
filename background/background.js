@@ -8,7 +8,7 @@ function normalizeContextParallelism(value) {
 
 import { translateBatch as geminiTranslateBatch, testApiKey as geminiTestApiKey } from '../utils/gemini.js';
 import { translateBatch as openrouterTranslateBatch, testApiKey as openrouterTestApiKey } from '../utils/openrouter.js';
-import { translateBatch as lmstudioTranslateBatch, testApiKey as lmstudioTestApiKey, listModels as lmstudioListModels, isGemma4Model, isGemma4E2BModel, isHyMT2SmallModel } from '../utils/lmstudio.js';
+import { translateBatch as lmstudioTranslateBatch, testApiKey as lmstudioTestApiKey, listModels as lmstudioListModels, prewarmLocalModel, isGemma4Model, isGemma4E2BModel, isHyMT2SmallModel, isPlamo3TranslateModel } from '../utils/lmstudio.js';
 import { translateBatch as sambanovaTranslateBatch, testApiKey as sambanovaTestApiKey } from '../utils/sambanova.js';
 import { translateBatch as nvidiaTranslateBatch, testApiKey as nvidiaTestApiKey } from '../utils/nvidia.js';
 import { translateBatch as cerebrasTranslateBatch, testApiKey as cerebrasTestApiKey } from '../utils/cerebras.js';
@@ -131,6 +131,9 @@ if (chrome.storage?.onChanged) {
             if (k in changes) {
                 settingsCache = null;
                 settingsCacheAt = 0;
+                if (k === 'lmstudioEndpoint' || k === 'lmstudioModel') {
+                    localModelCache.clear();
+                }
                 return;
             }
         }
@@ -173,6 +176,7 @@ const MEMORY_CACHE_MAX = 5000;
 const LOCAL_API_DEFAULT_MAX_PARALLEL_REQUESTS = 1;
 const LOCAL_API_HYMT2_SMALL_MAX_PARALLEL_REQUESTS = 2;
 const LOCAL_API_GEMMA4_E2B_MAX_PARALLEL_REQUESTS = 2;
+const LOCAL_API_PLAMO3_DEFAULT_PARALLEL_REQUESTS = 6;
 let localApiActiveRequests = 0;
 const localApiWaiters = [];
 
@@ -190,15 +194,15 @@ async function withLocalApiSlot(task, maxParallel = LOCAL_API_DEFAULT_MAX_PARALL
     }
 }
 
-const LOCAL_MODEL_CACHE_TTL_MS = 10000;
+const LOCAL_MODEL_CACHE_TTL_MS = 300000;
 const localModelCache = new Map();
 const LOCAL_API_DEFAULT_MAX_ITEMS_PER_REQUEST = 24;
 const LOCAL_API_GEMMA4_MAX_ITEMS_PER_REQUEST = 12;
 const LOCAL_API_HYMT2_SMALL_MAX_ITEMS_PER_REQUEST = 1;
 
-async function getLocalApiModelIds(endpoint) {
+async function getLocalApiModelIds(endpoint, { forceRefresh = false } = {}) {
     const now = Date.now();
-    const cached = localModelCache.get(endpoint);
+    const cached = !forceRefresh ? localModelCache.get(endpoint) : null;
     if (cached && now - cached.at < LOCAL_MODEL_CACHE_TTL_MS) {
         return cached.ids;
     }
@@ -208,8 +212,13 @@ async function getLocalApiModelIds(endpoint) {
 }
 
 async function resolveLocalApiModel(endpoint, configuredModel) {
-    const ids = await getLocalApiModelIds(endpoint);
+    let ids = await getLocalApiModelIds(endpoint);
     if (configuredModel && ids.includes(configuredModel)) return configuredModel;
+    // キャッシュ内に指定モデルが無い場合のみ1回リフレッシュして最新状態を確認する
+    if (configuredModel && localModelCache.has(endpoint)) {
+        ids = await getLocalApiModelIds(endpoint, { forceRefresh: true });
+        if (ids.includes(configuredModel)) return configuredModel;
+    }
     if (ids.length === 1) {
         const actual = ids[0];
         if (configuredModel && configuredModel !== actual) {
@@ -257,8 +266,14 @@ async function translateLocalApiWithLimitedParallelism({
     onUsage,
     sourceLang,
     roles,
-    pageContext, requestFetch
+    pageContext, requestFetch, onItem
 }) {
+    if (isPlamo3TranslateModel(model)) {
+        return translateBatch(texts, targetLang, endpoint, model, onUsage, sourceLang, {
+            requestFetch, concurrency: translationNetworkLimit, onItem
+        });
+    }
+
     const maxItems = getLocalApiMaxItemsPerRequest(model);
     const maxParallel = getLocalApiMaxParallelRequests(model);
     const chunks = splitLocalApiItems(texts, roles, maxItems);
@@ -348,6 +363,9 @@ const MODEL_PRICING = {
     'gemitrans-hymt2-1.8b':                     { input: 0,    output: 0     },
     'gemitrans-gemma4-e2b':                     { input: 0,    output: 0     },
     'gemitrans-gemma4':                         { input: 0,    output: 0     },
+    'plamo-3-translate-0.8b':                   { input: 0,    output: 0     },
+    'plamo-3-translate-0.8b:latest':            { input: 0,    output: 0     },
+    'plamo-3-translate-2b':                     { input: 0,    output: 0     },
     // NVIDIA
     'meta/llama-3.1-70b-instruct':             { input: 0,    output: 0     },
     'meta/llama-3.1-8b-instruct':              { input: 0,    output: 0     },
@@ -514,6 +532,7 @@ if (chrome.commands?.onCommand) {
             const batchMaxChars = resolveBatchMaxChars(settings.batchMaxChars);
 
             await logger.info('background', `ショートカットで翻訳開始: ${tab.url}`);
+            triggerLocalModelPrewarm();
 
             await ensureContentScript(tab.id);
 
@@ -644,8 +663,29 @@ if (chrome.tabs.onRemoved) {
     chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove(`notebookSession:${tabId}`).catch(() => {}));
 }
 
+async function triggerLocalModelPrewarm() {
+    if (typeof prewarmLocalModel !== 'function' || typeof isPlamo3TranslateModel !== 'function') return false;
+    try {
+        const s = await getTranslateSettings();
+        if (normalizeProvider(s.apiProvider) !== 'lmstudio') return false;
+        const endpoint = s.lmstudioEndpoint || 'http://localhost:1234';
+        const model = s.lmstudioModel;
+        if (!isPlamo3TranslateModel(model)) return false;
+        return await prewarmLocalModel(endpoint, model);
+    } catch {
+        return false;
+    }
+}
+
 // メッセージリスナー
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'PREWARM_LOCAL_MODEL') {
+        triggerLocalModelPrewarm()
+            .then(warmed => sendResponse({ success: true, warmed }))
+            .catch(() => sendResponse({ success: false, warmed: false }));
+        return true;
+    }
+
     if (message.type === 'NOTEBOOK_CONTROL' || message.type === 'NOTEBOOK_FRAME_READY') {
         const task = message.type === 'NOTEBOOK_CONTROL'
             ? handleNotebookControl(message, sender) : handleNotebookReady(sender);
@@ -840,6 +880,11 @@ async function shareTranslationBatch(keys, run, consumer = () => true) {
     return result;
 }
 function translationScope(provider, model, sourceLang, endpoint, context, role) {
+    if (provider === 'lmstudio' && typeof isPlamo3TranslateModel === 'function' && isPlamo3TranslateModel(model)) {
+        // PLaMo 3 Translate (PFML3) は pathname/title/reference/role をプロンプトに使わないため
+        // キャッシュキーから除外し、同一サイト内の共通UI・ナビゲーションのヒット率を高める。
+        return JSON.stringify([provider, model, sourceLang, endpoint]);
+    }
     return JSON.stringify([provider, model, sourceLang, endpoint,
         context?.hostname || '', context?.pathname || '', context?.title || '',
         context?.pageLang || '', context?.reference || '', role || 'body']);
@@ -910,6 +955,9 @@ async function handleTranslate(message, sendResponse, sender = {}) {
 
         if (provider === 'lmstudio') {
             model = await resolveLocalApiModel(apiKey, model);
+            if (typeof isPlamo3TranslateModel === 'function' && isPlamo3TranslateModel(model) && !settings.contextAwareParallel) {
+                translationNetworkLimit = LOCAL_API_PLAMO3_DEFAULT_PARALLEL_REQUESTS;
+            }
         }
         if (provider === 'lolipop' && !model) {
             sendResponse({ success: false, error: 'ロリポップ！AI Gatewayのモデル一覧を取得し、モデルを選択して設定を保存してください。' });
@@ -917,8 +965,9 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         }
 
         const lmstudioSourceLang = settings.lmstudioSourceLang || 'en';
+        const isPlamoLocal = provider === 'lmstudio' && typeof isPlamo3TranslateModel === 'function' && isPlamo3TranslateModel(model);
         const scopes = texts.map((_, i) => translationScope(provider, model,
-            provider === 'lmstudio' ? lmstudioSourceLang : '',
+            provider === 'lmstudio' ? (isPlamoLocal ? 'pfml3-auto' : lmstudioSourceLang) : '',
             provider === 'lmstudio' ? apiKey : '', pageContext, roles?.[i]));
 
 
@@ -1027,16 +1076,42 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                 } };
             const sharedKeys = storageUncachedIndices.map(i =>
                 makeMemoryCacheKey(texts[i], JSON.stringify([targetLang, scopes[i]]), host));
+            const streamDestination = (isPlamoLocal && message.previewRequestId && sender.tab?.id != null)
+                ? (sender.documentId ? { documentId: sender.documentId } : { frameId: sender.frameId || 0 })
+                : null;
+            const keyToBatchIndices = streamDestination ? new Map() : null;
+            if (keyToBatchIndices) {
+                for (let u = 0; u < sharedKeys.length; u++) {
+                    const k = sharedKeys[u];
+                    if (!keyToBatchIndices.has(k)) keyToBatchIndices.set(k, []);
+                    keyToBatchIndices.get(k).push(storageUncachedIndices[u]);
+                }
+            }
             apiTranslations = await shareTranslationBatch(sharedKeys, async (indices, isNeeded, priority) => {
                 const requestFetch = (url, init, timeout) => scheduledTranslationFetch(url, init, timeout, isNeeded, priority);
                 const ownedTexts = indices.map(i => uncachedTexts[i]);
                 const ownedRoles = indices.map(i => uncachedRoles?.[i] || 'body');
+                const onItem = isPlamoLocal ? (ownedIdx, value) => {
+                    if (!isValidTranslatedText(value)) return;
+                    const sharedIdx = indices[ownedIdx];
+                    const key = sharedKeys[sharedIdx];
+                    if (key && memoryCache.size < MEMORY_CACHE_MAX) {
+                        memoryCache.set(key, value);
+                    }
+                    if (!streamDestination || !consumer()) return;
+                    const batchIndices = keyToBatchIndices?.get(key) || [storageUncachedIndices[sharedIdx]];
+                    chrome.tabs.sendMessage(sender.tab.id, {
+                        type: 'TRANSLATION_ITEM',
+                        requestId: message.previewRequestId,
+                        entries: batchIndices.map(idx => ({ index: idx, text: value }))
+                    }, streamDestination).catch(() => {});
+                } : null;
                 let translated;
                 if (provider === 'lmstudio') {
                     translated = await translateLocalApiWithLimitedParallelism({
                         translateBatch, texts: ownedTexts, targetLang, endpoint: apiKey,
                         model, onUsage, sourceLang: lmstudioSourceLang,
-                        roles: ownedRoles, pageContext: promptOptions.pageContext, requestFetch
+                        roles: ownedRoles, pageContext: promptOptions.pageContext, requestFetch, onItem
                     });
                 } else {
                     translated = await translateBatch(ownedTexts, targetLang, apiKey, model,
@@ -1235,6 +1310,8 @@ async function scheduleAutomaticTranslation(tabId, url) {
             if (automaticStarts.get(tabId) === request) automaticStarts.delete(tabId);
             return;
         }
+        // 自動翻訳の 800ms 待機と並行してオンデマンドローカルモデルを事前ロードする
+        triggerLocalModelPrewarm();
         await new Promise(resolve => setTimeout(resolve, 800));
         if (automaticStarts.get(tabId) !== request) return;
         const tab = await chrome.tabs.get(tabId);

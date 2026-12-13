@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {fileURLToPath} from 'node:url';
+import {isPlamo3TranslateModel, translateBatch} from '../utils/lmstudio.js';
 const root=process.env.GEMITRANS_TEST_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
@@ -13,8 +14,9 @@ function harness(fetch) {
  const start=src.indexOf('let translationNetworkLimit');
  const end=src.indexOf('function translationScope',start);
  const key=src.slice(src.indexOf('function translationPageKey'),src.indexOf('const automaticStarts'));
- const s={URL,AbortController,setTimeout,clearTimeout,fetch,chrome:{tabs:{sendMessage:async()=>{}}}};
- vm.runInNewContext(src.slice(start,end)+key+`\nglobalThis.api={scheduledTranslationFetch,retireTranslationRoute,translationConsumer,shareTranslationBatch,setLimit:n=>translationNetworkLimit=n};`,s);
+ const local=src.slice(src.indexOf('const LOCAL_API_DEFAULT_MAX_PARALLEL_REQUESTS'),src.indexOf('// API使用量ストレージキー'));
+ const s={URL,AbortController,setTimeout,clearTimeout,fetch,isPlamo3TranslateModel,chrome:{tabs:{sendMessage:async()=>{}}}};
+ vm.runInNewContext(src.slice(start,end)+key+local+`\nglobalThis.api={scheduledTranslationFetch,retireTranslationRoute,translationConsumer,shareTranslationBatch,translateLocalApiWithLimitedParallelism,setLimit:n=>translationNetworkLimit=n};`,s);
  return s.api;
 }
 const consumer=(h,id,url)=>h.translationConsumer({tab:{id,url},frameId:0},{sourcePageUrl:url});
@@ -73,3 +75,33 @@ for(const provider of ['gemini','openrouter','sambanova','nvidia','cerebras','pl
   assert.equal(calls,1);assert.equal(values[0],'最初の翻訳');assert.equal(values[1],null);
  });
 }
+
+test('local PLaMo uses the shared network limit and preserves result order', async () => {
+    for (const limit of [1, 2, 3]) {
+        const gate = deferred();
+        let active = 0;
+        let peak = 0;
+        const h = harness(async (_url, init) => {
+            const body = JSON.parse(init.body);
+            const source = body.prompt.match(/input<\|plamo:msg\|>([^<]+)/)[1];
+            peak = Math.max(peak, ++active);
+            try {
+                if (source !== 'B') await gate.promise;
+                return Response.json({ choices: [{ text: '訳 ' + source }] });
+            } finally {
+                active--;
+            }
+        });
+        h.setLimit(limit);
+        const live = () => true;
+        const requestFetch = (url, init, timeout) => h.scheduledTranslationFetch(url, init, timeout, live, 1);
+        const result = h.translateLocalApiWithLimitedParallelism({
+            translateBatch, texts: ['A', 'B', 'C', 'D'], targetLang: 'ja',
+            model: 'plamo-3-translate', endpoint: 'http://127.0.0.1:8000', requestFetch
+        });
+        await tick();
+        gate.resolve();
+        assert.deepEqual(Array.from(await result), ['訳 A', '訳 B', '訳 C', '訳 D']);
+        assert.equal(peak, limit);
+    }
+});

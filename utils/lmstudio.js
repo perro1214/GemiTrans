@@ -213,6 +213,10 @@ function normalizeEndpoint(endpoint) {
     return ep.replace(/\/+$/, '');
 }
 
+export function isPlamo3TranslateModel(model) {
+    return /(?:^|[/_-])plamo-3-translate(?:$|[.:/_-])/i.test(String(model || ''));
+}
+
 export function isHyMT2Model(model) {
     return /hy[-_]?mt2/i.test(String(model || ''));
 }
@@ -260,6 +264,11 @@ function buildChatPayload(model, prompt, maxTokens) {
 
 function estimateMaxTokens(model, totalChars, itemCount = 1) {
     const isBatch = itemCount > 1;
+    if (isPlamo3TranslateModel(model)) {
+        // PLaMo 3 Translate は 1 テキスト単位の PFML3 推論。上限を締めて暴走・スロット占有を防ぐ。
+        const base = Math.ceil(totalChars * 1.5) + 48;
+        return Math.max(48, Math.min(1024, base));
+    }
     if (isGemma4Model(model)) {
         // Gemma 4 26B on an 8GB Pascal GPU is fast enough for short translation batches,
         // but a loose generation ceiling makes malformed responses expensive.
@@ -327,15 +336,21 @@ async function fetchWithRetry(url, options, maxRetries = MAX_RETRIES, timeoutMs 
 }
 
 /**
- * OpenAI 互換 Chat Completions エンドポイントを呼び出す
+ * OpenAI 互換の翻訳エンドポイントを呼び出す
  */
 async function callLMStudio(endpoint, model, prompt, onUsage, maxTokens, requestFetch) {
-    const url = `${normalizeEndpoint(endpoint)}/v1/chat/completions`;
+    const isPlamo = isPlamo3TranslateModel(model);
+    const path = isPlamo ? '/v1/completions' : '/v1/chat/completions';
+    const url = `${normalizeEndpoint(endpoint)}${path}`;
+    const payload = isPlamo
+        ? { model, prompt, temperature: 0, max_tokens: maxTokens, stream: false,
+            cache_prompt: true, stop: ['<|plamo:tag|>', '<|plamo:bos|>'] }
+        : buildChatPayload(model, prompt, maxTokens);
     const response = await fetchWithRetry(url, {
         requestFetch,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildChatPayload(model, prompt, maxTokens))
+        body: JSON.stringify(payload)
     }, MAX_RETRIES, getRequestTimeoutMs(model));
 
     const data = await response.json();
@@ -347,7 +362,9 @@ async function callLMStudio(endpoint, model, prompt, onUsage, maxTokens, request
         });
     }
 
-    const content = data.choices?.[0]?.message?.content;
+    const choice = data.choices?.[0];
+    if (isPlamo && choice?.finish_reason === 'length') return '';
+    const content = isPlamo ? choice?.text : choice?.message?.content;
     if (content === undefined || content === null) {
         throw new Error('ローカルAPIから翻訳結果が返ってきませんでした');
     }
@@ -434,6 +451,16 @@ function parseBatchResponse(responseText, expectedCount) {
  */
 async function translateSingleInternal(text, srcCode, tgtCode, endpoint, model, onUsage, promptOptions = {}) {
     if (!text || !text.trim()) return text;
+    if (isPlamo3TranslateModel(model)) {
+        // Page text can contain PFML3 control tokens. Keep those inside the input body.
+        const source = text.replace(/<\|plamo:/g, '<\u200B|plamo:');
+        const prompt = '<|plamo:tag|>dataset<|plamo:msg|>translation'
+            + `<|plamo:tag|>input<|plamo:msg|>${source}`
+            + `<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>${tgtCode}<|plamo:msg|>`;
+        const maxTokens = estimateMaxTokens(model, text.length);
+        const raw = await callLMStudio(endpoint, model, prompt, onUsage, maxTokens, promptOptions.requestFetch);
+        return raw.trim() || null;
+    }
     if (srcCode === tgtCode) return text;
 
     const prompt = isHyMT2Model(model)
@@ -468,7 +495,7 @@ export async function translateText(text, targetLang, endpoint, model = DEFAULT_
  * ローカル推論負荷が高いのでセマフォで上限を設ける）
  * 各インデックスごとに role を分けて渡す。
  */
-async function parallelTranslate(indices, texts, srcCode, tgtCode, endpoint, model, onUsage, concurrency, perItemOptions = []) {
+async function parallelTranslate(indices, texts, srcCode, tgtCode, endpoint, model, onUsage, concurrency, perItemOptions = [], onItem = null) {
     const results = new Array(indices.length).fill(null);
     let cursor = 0;
 
@@ -478,10 +505,14 @@ async function parallelTranslate(indices, texts, srcCode, tgtCode, endpoint, mod
             if (k >= indices.length) return;
             const origIdx = indices[k];
             try {
-                results[k] = await translateSingleInternal(
+                const value = await translateSingleInternal(
                     texts[origIdx], srcCode, tgtCode, endpoint, model, onUsage,
                     perItemOptions[origIdx] || {}
                 );
+                results[k] = value;
+                if (value != null && typeof onItem === 'function') {
+                    try { onItem(origIdx, value); } catch {}
+                }
             } catch {
                 results[k] = null;
             }
@@ -516,7 +547,8 @@ export async function translateBatch(
 
     const srcCode = normalizeLangCode(sourceLangCode);
     const tgtCode = normalizeLangCode(targetLang);
-    if (srcCode === tgtCode) return texts.slice();
+    const isPlamo = isPlamo3TranslateModel(model);
+    if (!isPlamo && srcCode === tgtCode) return texts.slice();
 
     const roles = Array.isArray(options.roles) ? options.roles : [];
     const pageContext = options.pageContext || null;
@@ -528,11 +560,19 @@ export async function translateBatch(
             const r = await translateSingleInternal(
                 texts[0], srcCode, tgtCode, endpoint, model, onUsage, perItemOptions[0]
             );
+            if (r != null && typeof options.onItem === 'function') {
+                try { options.onItem(0, r); } catch {}
+            }
             return [r == null ? null : r];
         } catch (error) {
             if (isNonRetryableLocalApiError(error)) throw error;
             return [null];
         }
+    }
+
+    if (isPlamo) {
+        const indices = texts.map((_, i) => i);
+        return parallelTranslate(indices, texts, srcCode, tgtCode, endpoint, model, onUsage, options.concurrency ?? 1, perItemOptions, options.onItem);
     }
 
     // 1 回の番号付きバッチリクエスト
@@ -609,4 +649,55 @@ export async function listModels(endpoint) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return (data.data || []).map(m => m.id);
+}
+
+const PREWARM_COOLDOWN_MS = 30000;
+const PREWARM_TIMEOUT_MS = 15000;
+const prewarmTimestamps = new Map();
+
+/**
+ * llama-server ルーターモードのオンデマンドモデルを事前にロードする（失敗時はサイレント無視）。
+ * 同一 endpoint + model への連続発火はクールダウンで抑止する。
+ */
+export async function prewarmLocalModel(endpoint, model, options = {}) {
+    if (!endpoint || !model || !isPlamo3TranslateModel(model)) return false;
+    const base = normalizeEndpoint(endpoint);
+    const key = `${base}|${model}`;
+    const now = typeof options.now === 'number' ? options.now : Date.now();
+    const cooldownMs = typeof options.cooldownMs === 'number' ? options.cooldownMs : PREWARM_COOLDOWN_MS;
+    const last = prewarmTimestamps.get(key);
+    if (last !== undefined && now - last < cooldownMs) return false;
+    prewarmTimestamps.set(key, now);
+
+    const fetchImpl = options.fetchImpl || fetch;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs || PREWARM_TIMEOUT_MS);
+    try {
+        const response = await fetchImpl(`${base}/models/load`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model }),
+            signal: controller.signal
+        });
+        if (response?.ok) return true;
+        // Ollama は /models/load を持たないため、404 時は /api/generate の空プロンプトでモデルを事前ロードする
+        if (response?.status === 404) {
+            const ollamaResp = await fetchImpl(`${base}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model, prompt: '', keep_alive: '5m', stream: false }),
+                signal: controller.signal
+            });
+            return !!ollamaResp?.ok;
+        }
+        return false;
+    } catch {
+        return false;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+export function resetPrewarmCache() {
+    prewarmTimestamps.clear();
 }
