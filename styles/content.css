@@ -70,11 +70,6 @@
     color: white;
 }
 
-.llm-badge-cancelled {
-    background: rgba(245, 158, 11, 0.9);
-    color: white;
-}
-
 @keyframes llm-badge-in {
     from {
         opacity: 0;

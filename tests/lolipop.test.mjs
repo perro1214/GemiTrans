@@ -1,3 +1,4 @@
+import { providerSource } from './provider-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,7 +23,7 @@ function clientHarness(respond) {
   };
   const sandbox = { fetch, AbortController, clearTimeout: noop,
     setTimeout: (fn, delay) => { if (delay !== 30000) { delays.push(delay); queueMicrotask(fn); } return 1; } };
-  vm.runInNewContext(read('utils/lolipop.js').replace(/export /g, '') + '\nglobalThis.api={translateText,translateBatch,listModels,testApiKey,retryDelay};', sandbox);
+  vm.runInNewContext(providerSource(read('utils/lolipop.js')) + '\nglobalThis.api={translateText,translateBatch,listModels,testApiKey,retryDelay};', sandbox);
   return { ...sandbox.api, requests, delays };
 }
 

@@ -1,3 +1,4 @@
+import { providerSource } from './provider-source.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -145,7 +146,7 @@ function geminiHarness(respond) {
     const requestNumber = requests.length;
     return { ok: true, json: async () => respond(body, requestNumber) };
   } };
-  vm.runInNewContext(read('utils/gemini.js').replace(/export /g, '') + '\nglobalThis.api={translateBatch,translateText};', s);
+  vm.runInNewContext(providerSource(read('utils/gemini.js')) + '\nglobalThis.api={translateBatch,translateText};', s);
   return { ...s.api, requests };
 }
 const response = (text, finishReason = 'STOP') => ({ candidates: [{ finishReason, content: { parts: [{ text }] } }] });
@@ -286,9 +287,9 @@ test('manifest only adds subframe injection for Kaggle notebook content', () => 
 function cacheHarness() {
   const data = {}; let fail = false;
   const s = { TextEncoder, chrome: { storage: { local: {
-    get: async key => structuredClone(key === null ? data : { [key]: data[key] }),
+    get: async key => structuredClone(key === null ? data : Object.fromEntries([key].flat().map(k => [k, data[k]]))),
     set: async values => { if (fail) throw new Error('disk full'); Object.assign(data, structuredClone(values)); },
-    remove: async key => { delete data[key]; }
+    remove: async key => { for (const k of [key].flat()) delete data[k]; }
   }, onChanged: event() } } };
   vm.runInNewContext(read('utils/cache.js').replace(/export /g, '') +
     '\nglobalThis.api = {saveBatchToCache, checkBatchCache, touchBatchCache, clearSiteCache, evictOldEntries, serializedBytes, MAX_BYTES_PER_SITE};', s);
@@ -883,7 +884,7 @@ const emittedRoleHints = ['list-item','quote','table-header','table-cell','term'
 for (const provider of ['gemini','openrouter','sambanova','nvidia','cerebras','plamo','opencodego','lolipop','lmstudio']) {
   test(`${provider}: removes all emitted role hints, including list-item without a following space`, () => {
     const sandbox = {setTimeout, clearTimeout, AbortController};
-    vm.runInNewContext(read(`utils/${provider}.js`).replace(/export /g,'') + '\nglobalThis.parse = parseBatchResponse;', sandbox);
+    vm.runInNewContext(providerSource(read(`utils/${provider}.js`)) + '\nglobalThis.parse = parseBatchResponse;', sandbox);
     const values = emittedRoleHints.flatMap(role => [`(${role})訳文`, `(${role}@group-2) 訳文`]);
     const parsed = sandbox.parse(values.map((value, i) => `[${i+1}] ${value}`).join('\n'), values.length);
     assert.deepEqual(Array.from(parsed), values.map(() => '訳文'));

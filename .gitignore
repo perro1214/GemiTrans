@@ -17,3 +17,7 @@ build/
 
 # ログ
 *.log
+
+# Local agent sessions
+.playwright-mcp/
+.sisyphus/

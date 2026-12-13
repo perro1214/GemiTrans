@@ -10,20 +10,13 @@ const CACHE_PREFIX = 'cache:';
 const LEGACY_CACHE_KEY = 'translationCache';
 const MAX_BYTES_PER_SITE = 20 * 1024 * 1024;
 
-/**
- * ホスト別サイトキャッシュの短寿命メモ化。
- *
- * 背景:
- *   translatePage は複数バッチを並列で handleTranslate に送り、
- *   それぞれが checkBatchCache を呼ぶため、同じサイトのキャッシュオブジェクト
- *   （最大 MAX_BYTES_PER_SITE = 20 * 1024 * 1024 件、MB クラスになり得る）を
- *   1 翻訳で何度も chrome.storage.local から読み直していた。
- *   これを短時間（SITE_CACHE_TTL_MS）メモ化して読み直しを集約する。
- *
- * 一貫性:
- *   storage.onChanged 監視で、対象キーが書き換わったらメモを破棄する。
- *   saveBatchToCache 側は保存後に memo を明示更新して以後の読み込みを最新化する。
- */
+// Keep the v3 site snapshot readable. Large snapshots receive a small overlay
+// containing only new/updated entries. Compaction replaces both keys in one set.
+const OVERLAY_PREFIX = 'translationDelta:';
+const overlayKey = sk => OVERLAY_PREFIX + sk.slice(CACHE_PREFIX.length);
+const LARGE_SITE_BYTES = 512 * 1024;
+const MAX_DELTA_BYTES = 256 * 1024;
+const metadata = new WeakMap();
 const SITE_CACHE_TTL_MS = 3000;
 const siteCacheMemo = new Map(); // siteKey -> { data, at, inflight }
 
@@ -40,23 +33,50 @@ async function loadSiteCache(sk) {
         }
         if (memo.inflight) return memo.inflight;
     }
-    const inflight = (async () => {
-        try {
-            const result = await chrome.storage.local.get(sk);
-            const data = result[sk] || {};
-            siteCacheMemo.set(sk, { data, at: Date.now(), inflight: null });
-            return data;
-        } catch (e) {
-            siteCacheMemo.set(sk, { data: {}, at: Date.now(), inflight: null });
-            return {};
-        }
-    })();
-    siteCacheMemo.set(sk, { data: memo?.data || null, at: memo?.at || 0, inflight });
-    return inflight;
+    const entry = {};
+    entry.inflight = (async () => {
+        const dk = overlayKey(sk);
+        const result = await chrome.storage.local.get([sk, dk]);
+        const base = result[sk] || {};
+        const delta = result[dk] || {};
+        const data = { ...base, ...delta };
+        metadata.set(data, { delta, baseBytes: serializedBytes(base) });
+        if (siteCacheMemo.get(sk) === entry) setSiteCacheMemo(sk, data);
+        return data;
+    })().catch(error => {
+        if (siteCacheMemo.get(sk) === entry) invalidateSiteCacheMemo(sk);
+        throw error;
+    });
+    siteCacheMemo.set(sk, entry);
+    return entry.inflight;
 }
 
 function setSiteCacheMemo(sk, data) {
+    siteCacheMemo.delete(sk);
     siteCacheMemo.set(sk, { data, at: Date.now(), inflight: null });
+    // Limit strong references even when browsing many domains in one SW lifetime.
+    while (siteCacheMemo.size > 8) siteCacheMemo.delete(siteCacheMemo.keys().next().value);
+}
+
+async function commitSite(sk, previous, cache, changed, stats) {
+    const { delta, baseBytes } = metadata.get(previous);
+    const dk = overlayKey(sk);
+    if (baseBytes >= LARGE_SITE_BYTES && !stats.evicted) {
+        const next = { ...delta };
+        for (const key of changed) if (cache[key]) next[key] = cache[key];
+        const bytes = serializedBytes(next);
+        if (bytes <= MAX_DELTA_BYTES && baseBytes + bytes <= MAX_BYTES_PER_SITE) {
+            await chrome.storage.local.set({ [dk]: next });
+            metadata.set(cache, { delta: next, baseBytes });
+            setSiteCacheMemo(sk, cache);
+            return;
+        }
+    }
+    const update = { [sk]: cache };
+    if (Object.keys(delta).length) update[dk] = null;
+    await chrome.storage.local.set(update);
+    metadata.set(cache, { delta: {}, baseBytes: stats.bytes });
+    setSiteCacheMemo(sk, cache);
 }
 
 function invalidateSiteCacheMemo(sk) {
@@ -67,6 +87,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local') return;
         for (const key of Object.keys(changes)) {
+            if (key.startsWith(OVERLAY_PREFIX)) invalidateSiteCacheMemo(siteKey(key.slice(OVERLAY_PREFIX.length)));
             if (key.startsWith(CACHE_PREFIX)) {
                 // 他所からの書き換えに追随（自分の saveBatchToCache 由来は後段で上書き反映される）
                 invalidateSiteCacheMemo(key);
@@ -137,7 +158,7 @@ function noteAccess(sk, keys) {
 }
 function applyAccess(cache, accesses) {
     for (const [key, time] of accesses || []) {
-        if (cache[key]) cache[key] = { ...cache[key], lastUsedAt: Math.max(cache[key].lastUsedAt || 0, time) };
+        if (cache[key]) cache[key] = { ...cache[key], lastUsedAt: Math.max((cache[key].lastUsedAt || 0) + 1, time) };
     }
 }
 function finishAccess(sk, snapshot) {
@@ -150,13 +171,13 @@ async function flushAccess(sk) {
     if (!pendingAccess.get(sk)?.size || Date.now() - (accessFlushedAt.get(sk) || 0) < ACCESS_FLUSH_MS) return;
     return queueSiteWrite(sk, async () => {
         if (!pendingAccess.get(sk)?.size || Date.now() - (accessFlushedAt.get(sk) || 0) < ACCESS_FLUSH_MS) return;
-        const result = await chrome.storage.local.get(sk);
-        const cache = { ...(result[sk] || {}) };
+        const previous = await loadSiteCache(sk);
+        const cache = { ...previous };
         const snapshot = new Map(pendingAccess.get(sk));
         applyAccess(cache, snapshot);
         const stats = evictOldEntries(cache);
-        await chrome.storage.local.set({ [sk]: cache });
-        setSiteCacheMemo(sk, cache); finishAccess(sk, snapshot);
+        await commitSite(sk, previous, cache, snapshot.keys(), stats);
+        finishAccess(sk, snapshot);
         return stats;
     });
 }
@@ -197,29 +218,6 @@ async function migrateIfNeeded() {
 }
 
 // ────────────────── 公開 API ──────────────────
-
-/**
- * キャッシュからテキストを取得する
- * @param {string} text - 原文
- * @param {string} targetLang - 翻訳先言語
- * @param {string} host - サイトのホスト名
- * @returns {Promise<string|null>}
- */
-export async function getFromCache(text, targetLang, host, scope = '') {
-    const { cached } = await checkBatchCache([text], targetLang, host, [scope]);
-    return cached.get(0) ?? null;
-}
-
-/**
- * キャッシュにテキストを保存する
- * @param {string} text - 原文
- * @param {string} targetLang - 翻訳先言語
- * @param {string} translated - 翻訳結果
- * @param {string} host - サイトのホスト名
- */
-export async function saveToCache(text, targetLang, translated, host, scope = '') {
-    return saveBatchToCache([text], targetLang, [translated], host, [scope]);
-}
 
 /**
  * 複数テキストのキャッシュヒットを確認する
@@ -281,46 +279,64 @@ async function queueSiteWrite(sk, action) {
     catch (error) { invalidateSiteCacheMemo(sk); throw error; }
     finally { if (siteWrites.get(sk) === task) siteWrites.delete(sk); }
 }
+// Queue the write synchronously so a following clear cannot overtake it.
+// Calls arriving during the same turn share one durable write per host.
+const queuedSaves = new Map();
 export async function saveBatchToCache(texts, targetLang, translations, host, scopes = []) {
     const sk = siteKey(host);
-    return queueSiteWrite(sk, async () => {
-        const result = await chrome.storage.local.get(sk);
-        const cache = { ...(result[sk] || {}) };
-        const snapshot = new Map(pendingAccess.get(sk));
-        applyAccess(cache, snapshot);
-        const written = new Set();
-        let skipped = 0;
-        for (let i = 0; i < texts.length; i++) {
-            if (typeof translations[i] !== 'string' || !translations[i]) continue;
-            const scope = scopes[i] || '';
-            const key = makeCacheKey(texts[i], targetLang, scope);
-            const entry = { original: texts[i], lang: targetLang, scope,
-                translated: translations[i], timestamp: Date.now(), lastUsedAt: Date.now() };
-            // One oversized item must not evict the entire useful cache.
-            if (serializedBytes({ [key]: entry }) > MAX_BYTES_PER_SITE) { skipped++; continue; }
-            cache[key] = entry; written.add(key);
-        }
-        const stats = evictOldEntries(cache);
-        await chrome.storage.local.set({ [sk]: cache });
-        setSiteCacheMemo(sk, cache); finishAccess(sk, snapshot);
-        return { ...stats, saved: [...written].filter(key => key in cache).length, skipped };
-    });
+    let group = queuedSaves.get(sk);
+    if (!group) {
+        group = { items: [] };
+        queuedSaves.set(sk, group);
+        group.done = queueSiteWrite(sk, async () => {
+            if (queuedSaves.get(sk) === group) queuedSaves.delete(sk);
+            const previous = await loadSiteCache(sk);
+            const cache = { ...previous };
+            const snapshot = new Map(pendingAccess.get(sk));
+            applyAccess(cache, snapshot);
+            const changed = new Set(snapshot.keys());
+            for (const batch of group.items) {
+                const { texts, targetLang, translations, scopes } = batch;
+                for (let i = 0; i < texts.length; i++) {
+                    if (typeof translations[i] !== 'string' || !translations[i]) continue;
+                    const scope = scopes[i] || '';
+                    const key = makeCacheKey(texts[i], targetLang, scope);
+                    const entry = { original: texts[i], lang: targetLang, scope,
+                        translated: translations[i], timestamp: Date.now(), lastUsedAt: Date.now() };
+                    if (serializedBytes({ [key]: entry }) > MAX_BYTES_PER_SITE) { batch.skipped++; continue; }
+                    cache[key] = entry;
+                    batch.written.add(key);
+                    changed.add(key);
+                }
+            }
+            const stats = evictOldEntries(cache);
+            await commitSite(sk, previous, cache, changed, stats);
+            finishAccess(sk, snapshot);
+            for (const item of group.items) item.saved = [...item.written].filter(key => key in cache).length;
+            return stats;
+        });
+    }
+    const batch = { texts, targetLang, translations, scopes, written: new Set(), skipped: 0 };
+    group.items.push(batch);
+    return { ...await group.done, saved: batch.saved, skipped: batch.skipped };
 }
 
 /**
  * 全キャッシュをクリアする
  */
 export async function clearCache() {
-    const all = await chrome.storage.local.get(null);
-    const keys = new Set([...Object.keys(all).filter(k => k.startsWith(CACHE_PREFIX)), ...siteWrites.keys(), ...pendingAccess.keys()]);
+    const storedKeys = chrome.storage.local.getKeys
+        ? await chrome.storage.local.getKeys() : Object.keys(await chrome.storage.local.get(null));
+    const keys = new Set([...storedKeys.filter(k => k.startsWith(CACHE_PREFIX)), ...siteWrites.keys(), ...pendingAccess.keys()]);
     await Promise.all([...keys].map(sk => clearSiteCache(sk.slice(CACHE_PREFIX.length))));
     await chrome.storage.local.remove(LEGACY_CACHE_KEY);
 }
 
 export async function clearSiteCache(host) {
     const sk = siteKey(host);
+    queuedSaves.delete(sk);
     return queueSiteWrite(sk, async () => {
-        await chrome.storage.local.remove(sk);
+        await chrome.storage.local.remove([sk, overlayKey(sk)]);
         invalidateSiteCacheMemo(sk); pendingAccess.delete(sk); accessFlushedAt.delete(sk);
     });
 }
@@ -336,8 +352,9 @@ export async function getCacheSiteList() {
         for (const [key, value] of Object.entries(all)) {
             if (!key.startsWith(CACHE_PREFIX)) continue;
             const host = key.slice(CACHE_PREFIX.length);
-            const count = typeof value === 'object' ? Object.keys(value).length : 0;
-            const size = serializedBytes(value);
+            const merged = { ...value, ...all[overlayKey(key)] };
+            const count = Object.keys(merged).length;
+            const size = serializedBytes(merged);
             sites.push({ host, count, size, maxBytes: MAX_BYTES_PER_SITE });
         }
         sites.sort((a, b) => b.count - a.count);

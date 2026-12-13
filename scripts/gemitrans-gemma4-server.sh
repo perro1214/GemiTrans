@@ -11,7 +11,7 @@
 set -euo pipefail
 
 ACTION="${1:-status}"
-SSH_HOST="${GEMITRANS_SSH_HOST:-192.168.11.20}"
+SSH_HOST="${GEMITRANS_SSH_HOST:?Set GEMITRANS_SSH_HOST to the server hostname}"
 PORT="${GEMITRANS_GEMMA4_PORT:-8080}"
 CONTAINER_NAME="${GEMITRANS_GEMMA4_CONTAINER:-gemitrans-gemma4}"
 MODEL_ALIAS="${GEMITRANS_GEMMA4_ALIAS:-gemitrans-gemma4}"
@@ -20,13 +20,22 @@ IMAGE="${GEMITRANS_GEMMA4_IMAGE:-nvidia/cuda:12.4.1-devel-ubuntu22.04}"
 LLAMA_SERVER="${GEMITRANS_LLAMA_SERVER:-./llama.cpp/build-cuda61/bin/llama-server}"
 
 case "$ACTION" in
-    start|restart)
-        # --no-mmap でモデル常駐中はWSLの空きメモリが少ないため、
-        # 既存コンテナの停止は新しいWSLプロセスを起動せずWindows側Docker CLIで行う。
-        ssh "$SSH_HOST" docker rm -f gemitrans-hymt2 >/dev/null 2>&1 || true
-        ssh "$SSH_HOST" docker rm -f gemitrans-gemma4-e2b >/dev/null 2>&1 || true
-        ssh "$SSH_HOST" docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-        ssh "$SSH_HOST" wsl -e bash -s <<REMOTE
+    start|restart|switch)
+        if [[ "$ACTION" == switch ]]; then
+            for other in "${GEMITRANS_HYMT2_CONTAINER:-gemitrans-hymt2}" "${GEMITRANS_GEMMA4_E2B_CONTAINER:-gemitrans-gemma4-e2b}"; do
+                if [[ "$other" != "$CONTAINER_NAME" ]] && ssh "$SSH_HOST" docker container inspect "$other" >/dev/null 2>&1; then
+                    ssh "$SSH_HOST" docker stop "$other"
+                fi
+            done
+        fi
+        if ssh "$SSH_HOST" docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+            if [[ "$ACTION" == restart ]]; then
+                ssh "$SSH_HOST" docker restart "$CONTAINER_NAME"
+            else
+                ssh "$SSH_HOST" docker start "$CONTAINER_NAME"
+            fi
+        else
+            ssh "$SSH_HOST" wsl -e bash -s <<REMOTE
 set -euo pipefail
 docker run -d \
   --name "$CONTAINER_NAME" \
@@ -45,6 +54,7 @@ docker run -d \
   -rea off --reasoning-budget 0 \
   --host 0.0.0.0 --port 8080 >/dev/null
 REMOTE
+        fi
 
         printf 'Gemma 4 server loading at http://%s:%s' "$SSH_HOST" "$PORT"
         for _ in {1..36}; do
@@ -59,7 +69,7 @@ REMOTE
         exit 1
         ;;
     stop)
-        ssh "$SSH_HOST" docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+        ssh "$SSH_HOST" docker stop "$CONTAINER_NAME"
         echo "stopped: $CONTAINER_NAME"
         ;;
     status)
@@ -70,7 +80,7 @@ REMOTE
         ssh "$SSH_HOST" docker logs --tail 120 "$CONTAINER_NAME"
         ;;
     *)
-        echo "usage: $0 {start|restart|stop|status|logs}" >&2
+        echo "usage: $0 {start|restart|switch|stop|status|logs}" >&2
         exit 2
         ;;
 esac
