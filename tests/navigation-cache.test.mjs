@@ -1,3 +1,4 @@
+import { providerSource } from './provider-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -67,7 +68,7 @@ for(const provider of ['gemini','openrouter','sambanova','nvidia','cerebras','pl
   h=harness(async()=>{calls++;h.retireTranslationRoute(1,'https://example.com/b');return response('[1] 最初の翻訳');});
   live=consumer(h,1,'https://example.com/a');
   const s={AbortController,setTimeout,clearTimeout,fetch:()=>{throw Error('bypassed scheduler');}};
-  vm.runInNewContext(read(`utils/${provider}.js`).replace(/export /g,'')+'\nglobalThis.translate=translateBatch;',s);
+  vm.runInNewContext(providerSource(read(`utils/${provider}.js`))+'\nglobalThis.translate=translateBatch;',s);
   const options={requestFetch:(url,init,timeout)=>h.scheduledTranslationFetch(url,init,timeout,live,live.priority)};
   const args=[['First sentence','Second sentence'],'日本語','placeholder','model',null];
   if(provider==='lmstudio')args.push('en');args.push(options);

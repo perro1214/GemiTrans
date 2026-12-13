@@ -172,15 +172,49 @@ async function cleanupRemovedProviderSettings() {
 // 初期化
 document.addEventListener('DOMContentLoaded', init);
 
+let activeTabId = null;
+let activeDocumentId = null;
+async function bindTab(tabId) {
+    activeTabId = tabId;
+    activeDocumentId = null;
+    try {
+        const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+        if (activeTabId === tabId) activeDocumentId = frame?.documentId;
+    } catch { /* Browser pages may not expose a frame. */ }
+}
+let activeOperationId = null;
+let savedRevision = null;
+let providerDirty = false;
+let translatingNow = false;
+const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+
 async function init() {
-    // 保存済み設定を読み込む
-    await loadSettings();
-
-    // 現在のタブの翻訳状態を確認
-    await checkTranslationState();
-
-    // イベントリスナーの設定
     setupEventListeners();
+    await Promise.all([loadSettings(), checkTranslationState()]);
+}
+
+function selectSavedModel(select, id) {
+    if (!id) return;
+    if (![...select.options].some(option => option.value === id)) {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = `${id}（保存済み）`;
+        select.appendChild(option);
+    }
+    select.value = id;
+}
+
+async function permitEndpoint(value, request = false) {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        url.hash || url.search || url.hostname.includes('*')) throw new Error('有効なHTTP(S)接続先を指定してください');
+    const origins = [`${url.protocol}//${url.hostname}/*`];
+    const granted = request ? await chrome.permissions.request({ origins }) : await chrome.permissions.contains({ origins });
+    if (!granted) throw new Error('モデル一覧の更新または設定の保存時に接続先を許可してください');
+}
+
+function fetchModels(url, options = {}) {
+    return fetch(url, { ...options, signal: options.signal || globalThis.AbortSignal?.timeout?.(10000) });
 }
 
 /**
@@ -190,7 +224,7 @@ async function loadSettings() {
     try {
         await cleanupRemovedProviderSettings();
         const result = await settingsStorage.get([
-            'apiKey', 'openrouterApiKey', 'apiProvider',
+            'apiKey', 'openrouterApiKey', 'apiProvider', 'translationRevision',
             'targetLang', 'model', 'openrouterModel', 'sambanovaApiKey', 'sambanovaModel',
             'nvidiaApiKey', 'nvidiaModel', 'cerebrasApiKey', 'cerebrasModel', 'plamoApiKey', 'plamoModel',
             'opencodeGoApiKey', 'opencodeGoModel',
@@ -201,6 +235,7 @@ async function loadSettings() {
         ]);
 
         // プロバイダー設定
+        savedRevision = result.translationRevision ?? null;
         const provider = normalizeProvider(result.apiProvider);
         elements.apiProvider.value = provider;
         updateProviderUI(provider);
@@ -256,13 +291,27 @@ async function loadSettings() {
         else if (provider === 'lolipop') activeKey = result.lolipopApiKey && result.lolipopModel;
         else if (provider === 'lmstudio') activeKey = result.lmstudioEndpoint || elements.lmstudioEndpoint.value;
         else activeKey = result.apiKey;
-        if (activeKey) {
+        if (activeKey && !translatingNow && !providerDirty) {
             elements.translateBtn.disabled = false;
         }
 
         if (result.targetLang) {
             elements.targetLang.value = result.targetLang;
         }
+
+        if (result.batchMaxChars !== undefined) {
+            elements.batchSize.value = String(result.batchMaxChars);
+        }
+
+        elements.googlePreviewEnabled.checked = !!result.googlePreviewEnabled;
+        elements.googleTranslateApiKey.value = result.googleTranslateApiKey || '';
+        elements.contextParallelism.value = String(normalizeContextParallelism(result.contextParallelism));
+        elements.contextAwareParallel.checked = !!result.contextAwareParallel;
+        elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
+        elements.translationUnderline.checked = result.translationUnderline !== false;
+        elements.originalTooltip.checked = result.originalTooltip !== false;
+        elements.autoTranslate.checked = !!result.autoTranslate;
+        elements.verboseLog.checked = !!result.verboseLog;
 
         if (provider === 'gemini' && result.apiKey) {
             await loadGeminiModels(result.apiKey, result.model);
@@ -316,19 +365,6 @@ async function loadSettings() {
             await loadLolipopModels(result.lolipopApiKey, result.lolipopModel);
         }
 
-        if (result.batchMaxChars !== undefined) {
-            elements.batchSize.value = String(result.batchMaxChars);
-        }
-
-        elements.googlePreviewEnabled.checked = !!result.googlePreviewEnabled;
-        elements.googleTranslateApiKey.value = result.googleTranslateApiKey || '';
-        elements.contextParallelism.value = String(normalizeContextParallelism(result.contextParallelism));
-        elements.contextAwareParallel.checked = !!result.contextAwareParallel;
-        elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
-        elements.translationUnderline.checked = result.translationUnderline !== false;
-        elements.originalTooltip.checked = result.originalTooltip !== false;
-        elements.autoTranslate.checked = !!result.autoTranslate;
-        elements.verboseLog.checked = !!result.verboseLog;
     } catch (error) {
         console.error('Failed to load settings:', error);
     }
@@ -393,7 +429,7 @@ async function loadGeminiModels(apiKey, savedModel) {
     try {
         const controller = new AbortController();
         const tid = setTimeout(() => controller.abort(), 10000);
-        const res = await fetch(
+        const res = await fetchModels(
             `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}&pageSize=100`,
             { signal: controller.signal }
         );
@@ -446,6 +482,7 @@ async function loadGeminiModels(apiKey, savedModel) {
         }
         showKeyStatus(`⚠️ モデル一覧の取得に失敗: ${err.message}`, 'error');
     } finally {
+        selectSavedModel(select, savedModel);
         if (btn) { btn.disabled = false; if (btnText) btnText.textContent = '🔄 APIキーでモデル一覧を取得'; }
     }
 }
@@ -469,7 +506,9 @@ async function loadLMStudioModels(savedModel) {
     const endpoint = (elements.lmstudioEndpoint.value || 'http://localhost:1234').replace(/\/+$/, '');
 
     try {
-        const response = await fetch(`${endpoint}/v1/models`);
+        await permitEndpoint(endpoint);
+        const response = await fetchModels(`${endpoint}/v1/models`);
+        if (endpoint !== (elements.lmstudioEndpoint.value || 'http://localhost:1234').replace(/\/+$/, '')) return;
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         const models = (data.data || []).filter(m => (m.type === 'llm' || !m.type));
@@ -714,7 +753,7 @@ async function loadSambaNovaModels(savedModel) {
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
     try {
-        const response = await fetch('https://api.sambanova.ai/v1/models', {
+        const response = await fetchModels('https://api.sambanova.ai/v1/models', {
             headers: { 'Authorization': `Bearer ${apiKey}` },
             signal: controller.signal
         });
@@ -774,7 +813,7 @@ async function loadNvidiaModels(savedModel) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('https://integrate.api.nvidia.com/v1/models', {
+        const response = await fetchModels('https://integrate.api.nvidia.com/v1/models', {
             headers: { 'Authorization': `Bearer ${apiKey}` },
             signal: controller.signal
         });
@@ -830,7 +869,7 @@ async function loadCerebrasModels(savedModel) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('https://api.cerebras.ai/v1/models', {
+        const response = await fetchModels('https://api.cerebras.ai/v1/models', {
             headers: { 'Authorization': `Bearer ${apiKey}` },
             signal: controller.signal
         });
@@ -886,7 +925,7 @@ async function loadPlaMoModels(savedModel) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('https://api.platform.preferredai.jp/v1/models', {
+        const response = await fetchModels('https://api.platform.preferredai.jp/v1/models', {
             headers: { 'Authorization': `Bearer ${apiKey}` },
             signal: controller.signal
         });
@@ -938,7 +977,7 @@ async function loadOpenCodeGoModels(savedModel) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('https://opencode.ai/zen/go/v1/models', {
+        const response = await fetchModels('https://opencode.ai/zen/go/v1/models', {
             signal: controller.signal
         });
         clearTimeout(timeoutId);
@@ -984,7 +1023,7 @@ async function loadLolipopModels(apiKey, savedModel) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('https://ai-gateway.lolipop.jp/v1/models', {
+        const response = await fetchModels('https://ai-gateway.lolipop.jp/v1/models', {
             headers: { 'Authorization': `Bearer ${apiKey}` }, signal: controller.signal
         });
         if (!response.ok) {
@@ -1058,7 +1097,7 @@ async function loadOpenRouterModels(savedModel) {
     select.innerHTML = '<option disabled selected>読み込み中...</option>';
 
     try {
-        const response = await fetch('https://openrouter.ai/api/v1/models');
+        const response = await fetchModels('https://openrouter.ai/api/v1/models');
         const data = await response.json();
         const models = (data.data || []).sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
 
@@ -1161,9 +1200,8 @@ async function loadOpenRouterModels(savedModel) {
                 <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B | $0.12/1M</option>
             </optgroup>
         `;
-        if (savedModel) select.value = savedModel;
     }
-
+    selectSavedModel(select, savedModel);
     syncOpenRouterModelTitle();
 }
 
@@ -1175,6 +1213,7 @@ async function checkTranslationState() {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) return;
 
+        await bindTab(tab.id);
         const response = await chrome.tabs.sendMessage(tab.id, {
             type: 'GET_TRANSLATION_STATE'
         }, { frameId: 0 }).catch(() => null);
@@ -1184,6 +1223,7 @@ async function checkTranslationState() {
                 elements.restoreBtn.classList.remove('hidden');
             }
             if (response.isTranslating) {
+                activeOperationId = response.operationId;
                 setTranslating(true);
             }
         }
@@ -1200,7 +1240,9 @@ function setupEventListeners() {
     elements.apiProvider.addEventListener('change', async () => {
         const provider = elements.apiProvider.value;
         updateProviderUI(provider);
-        await settingsStorage.set({ apiProvider: provider });
+        providerDirty = true;
+        elements.translateBtn.disabled = true;
+        showStatus('プロバイダーの変更を保存してから翻訳してください', 'info');
 
         if (provider === 'gemini') {
             const saved = await settingsStorage.get(['apiKey', 'model']);
@@ -1231,19 +1273,6 @@ function setupEventListeners() {
             await loadLMStudioModels(saved.lmstudioModel);
         }
 
-        // 翻訳ボタンの有効/無効を再評価
-        const result = await settingsStorage.get(['apiKey', 'openrouterApiKey', 'sambanovaApiKey', 'nvidiaApiKey', 'cerebrasApiKey', 'plamoApiKey', 'opencodeGoApiKey', 'lolipopApiKey', 'lolipopModel', 'lmstudioEndpoint']);
-        let activeKey;
-        if (provider === 'openrouter') activeKey = result.openrouterApiKey;
-        else if (provider === 'sambanova') activeKey = result.sambanovaApiKey;
-        else if (provider === 'nvidia') activeKey = result.nvidiaApiKey;
-        else if (provider === 'cerebras') activeKey = result.cerebrasApiKey;
-        else if (provider === 'plamo') activeKey = result.plamoApiKey;
-        else if (provider === 'opencodego') activeKey = result.opencodeGoApiKey;
-        else if (provider === 'lolipop') activeKey = result.lolipopApiKey && result.lolipopModel;
-        else if (provider === 'lmstudio') activeKey = result.lmstudioEndpoint || elements.lmstudioEndpoint.value;
-        else activeKey = result.apiKey;
-        elements.translateBtn.disabled = !activeKey;
     });
 
     // Gemini モデル一覧の再取得
@@ -1259,8 +1288,11 @@ function setupEventListeners() {
         const originalText = btn.querySelector('.btn-text').textContent;
         btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
         try {
+            await permitEndpoint(elements.lmstudioEndpoint.value || 'http://localhost:1234', true);
             const saved = await settingsStorage.get(['lmstudioModel']);
             await loadLMStudioModels(saved.lmstudioModel);
+        } catch (error) {
+            showLMStudioKeyStatus(error.message, 'error');
         } finally {
             btn.querySelector('.btn-text').textContent = originalText;
             btn.disabled = false;
@@ -1494,7 +1526,10 @@ function setupEventListeners() {
     });
 
     // Content / 拡張からの進捗メッセージを受信
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender) => {
+        if (sender?.tab || activeTabId == null || message.tabId !== activeTabId ||
+            (activeDocumentId && message.documentId !== activeDocumentId) ||
+            (activeOperationId && message.operationId !== activeOperationId)) return;
         if (message.type === 'TRANSLATION_PROGRESS') {
             updateProgress(message.current, message.total, message.phase);
         }
@@ -1504,7 +1539,7 @@ function setupEventListeners() {
         if (message.type === 'TRANSLATION_SKIPPED') {
             setTranslating(false);
             elements.progressContainer.classList.add('hidden');
-            showStatus('日本語ページのため翻訳をスキップしました（APIを節約）', 'info');
+            showStatus(message.reason === 'ja-page' ? '日本語ページのため翻訳をスキップしました' : '翻訳対象の表示を待っています', 'info');
         }
         if (message.type === 'TRANSLATION_CANCELLED') {
             setTranslating(false);
@@ -1603,25 +1638,35 @@ async function saveSettings() {
         lolipopModel = elements.lolipopModelSelect.value;
         activeModel = lolipopModel;
     }
-    if (!lolipopModel) {
-        const saved = await settingsStorage.get(['lolipopModel']);
-        lolipopModel = saved.lolipopModel || '';
+    if (provider === 'lmstudio') {
+        try { await permitEndpoint(lmstudioEndpoint, true); }
+        catch (error) { showLMStudioKeyStatus(error.message, 'error'); return; }
     }
     const saveBtn = elements.saveSettings;
     const originalText = saveBtn.querySelector('.btn-text').textContent;
     saveBtn.querySelector('.btn-text').textContent = '⏳ 検証中...';
     saveBtn.disabled = true;
 
-    await settingsStorage.set({
-        googlePreviewEnabled, googleTranslateApiKey,
-        apiKey, openrouterApiKey, sambanovaApiKey, nvidiaApiKey, cerebrasApiKey, plamoApiKey, opencodeGoApiKey, lolipopApiKey, apiProvider: provider,
-        targetLang, model, openrouterModel, sambanovaModel, nvidiaModel, cerebrasModel, plamoModel, opencodeGoModel, lolipopModel,
-        lmstudioEndpoint, lmstudioModel, lmstudioSourceLang,
-        batchMaxChars, contextAwareParallel: elements.contextAwareParallel.checked, contextParallelism: normalizeContextParallelism(elements.contextParallelism.value)
-    });
-    elements.translateBtn.disabled = false;
-
+    const selected = {
+        gemini: { apiKey, model }, openrouter: { openrouterApiKey, openrouterModel },
+        sambanova: { sambanovaApiKey, sambanovaModel }, nvidia: { nvidiaApiKey, nvidiaModel },
+        cerebras: { cerebrasApiKey, cerebrasModel }, plamo: { plamoApiKey, plamoModel },
+        opencodego: { opencodeGoApiKey, opencodeGoModel }, lolipop: { lolipopApiKey, lolipopModel },
+        lmstudio: { lmstudioEndpoint, lmstudioModel, lmstudioSourceLang }
+    };
+    let saved = false;
     try {
+        const translationRevision = newId();
+        await settingsStorage.set({
+            ...selected[provider], apiProvider: provider, translationRevision,
+            googlePreviewEnabled, googleTranslateApiKey, targetLang, batchMaxChars,
+            contextAwareParallel: elements.contextAwareParallel.checked,
+            contextParallelism: normalizeContextParallelism(elements.contextParallelism.value)
+        });
+        saved = true;
+        savedRevision = translationRevision;
+        providerDirty = elements.apiProvider.value !== provider;
+        elements.translateBtn.disabled = providerDirty || translatingNow;
         const response = await sendRuntimeMessageWithTimeout({
             type: 'TEST_API_KEY',
             apiKey: activeKey,
@@ -1637,7 +1682,7 @@ async function saveSettings() {
             showKeyStatusFn(`⚠️ 設定を保存しました。検証結果: ${detail}`, 'error');
         }
     } catch (error) {
-        showKeyStatusFn('✅ 設定を保存しました（検証スキップ）', 'success');
+        showKeyStatusFn(saved ? '設定を保存しました。接続確認は未完了です' : `保存失敗 ${error.message}`, saved ? 'info' : 'error');
     } finally {
         saveBtn.querySelector('.btn-text').textContent = originalText;
         saveBtn.disabled = false;
@@ -1648,6 +1693,7 @@ async function saveSettings() {
  * 翻訳を開始する
  */
 async function startTranslation() {
+    if (providerDirty) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) {
         showStatus('アクティブなタブが見つかりません', 'error');
@@ -1655,6 +1701,8 @@ async function startTranslation() {
     }
 
     const targetLang = elements.targetLang.value;
+    await bindTab(tab.id);
+    activeOperationId = newId();
     setTranslating(true);
 
     try {
@@ -1677,12 +1725,13 @@ async function startTranslation() {
         }
 
         const response = await sendTabMessageWithTimeout(tab.id, {
-            type: 'START_TRANSLATION',
+            type: 'START_TRANSLATION', operationId: activeOperationId, translationRevision: savedRevision,
             targetLang,
             batchMaxChars: resolveBatchMaxChars(parseInt(elements.batchSize.value, 10)),
             contextAwareParallel: elements.contextAwareParallel.checked, contextParallelism: normalizeContextParallelism(elements.contextParallelism.value)
         });
 
+        if (response?.alreadyTranslating) activeOperationId = response.operationId;
         if (!response?.success) {
             onTranslationError(response?.error || '翻訳に失敗しました');
         }
@@ -1727,7 +1776,8 @@ async function restoreOriginal() {
  * 翻訳中の状態を設定する
  */
 function setTranslating(translating) {
-    elements.translateBtn.disabled = translating;
+    translatingNow = translating;
+    elements.translateBtn.disabled = translating || providerDirty;
     elements.progressContainer.classList.toggle('hidden', !translating);
     elements.cancelBtn.classList.toggle('hidden', !translating);
 
@@ -1739,7 +1789,6 @@ function setTranslating(translating) {
         elements.statusMessage.classList.add('hidden');
     } else {
         elements.translateBtn.querySelector('.btn-text').textContent = '✨ ページを翻訳';
-        elements.translateBtn.disabled = false;
     }
 }
 

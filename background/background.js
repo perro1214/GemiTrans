@@ -98,11 +98,12 @@ const SETTINGS_KEYS = [
     'nvidiaApiKey', 'nvidiaModel', 'cerebrasApiKey', 'cerebrasModel', 'plamoApiKey', 'plamoModel',
     'opencodeGoApiKey', 'opencodeGoModel',
     'lolipopApiKey', 'lolipopModel',
-    'verboseLog', 'contextAwareParallel', 'contextParallelism', 'googlePreviewEnabled', 'googleTranslateApiKey'
+    'verboseLog', 'translationRevision', 'contextAwareParallel', 'contextParallelism', 'googlePreviewEnabled', 'googleTranslateApiKey'
 ];
 let settingsCache = null;
 let settingsCacheAt = 0;
 let settingsCacheInflight = null;
+let settingsEpoch = 0;
 
 async function getTranslateSettings() {
     const now = Date.now();
@@ -110,14 +111,16 @@ async function getTranslateSettings() {
         return settingsCache;
     }
     if (settingsCacheInflight) return settingsCacheInflight;
+    const epoch = settingsEpoch;
     settingsCacheInflight = (async () => {
         try {
             const s = await settingsStorage.get(SETTINGS_KEYS);
+            if (settingsEpoch !== epoch) return getTranslateSettings();
             settingsCache = s;
             settingsCacheAt = Date.now();
             return s;
         } finally {
-            settingsCacheInflight = null;
+            if (settingsEpoch === epoch) settingsCacheInflight = null;
         }
     })();
     return settingsCacheInflight;
@@ -129,9 +132,11 @@ if (chrome.storage?.onChanged) {
         // 対象キーが変わった場合のみ設定キャッシュ無効化
         for (const k of SETTINGS_KEYS) {
             if (k in changes) {
+                settingsEpoch++;
+                settingsCacheInflight = null;
                 settingsCache = null;
                 settingsCacheAt = 0;
-                if (k === 'lmstudioEndpoint' || k === 'lmstudioModel') {
+                if ('lmstudioEndpoint' in changes || 'lmstudioModel' in changes) {
                     localModelCache.clear();
                 }
                 return;
@@ -196,6 +201,7 @@ async function withLocalApiSlot(task, maxParallel = LOCAL_API_DEFAULT_MAX_PARALL
 
 const LOCAL_MODEL_CACHE_TTL_MS = 300000;
 const localModelCache = new Map();
+const localModelRequests = new Map();
 const LOCAL_API_DEFAULT_MAX_ITEMS_PER_REQUEST = 24;
 const LOCAL_API_GEMMA4_MAX_ITEMS_PER_REQUEST = 12;
 const LOCAL_API_HYMT2_SMALL_MAX_ITEMS_PER_REQUEST = 1;
@@ -206,16 +212,21 @@ async function getLocalApiModelIds(endpoint, { forceRefresh = false } = {}) {
     if (cached && now - cached.at < LOCAL_MODEL_CACHE_TTL_MS) {
         return cached.ids;
     }
-    const ids = await lmstudioListModels(endpoint);
-    localModelCache.set(endpoint, { ids, at: now });
-    return ids;
+    if (localModelRequests.has(endpoint)) return localModelRequests.get(endpoint);
+    const request = lmstudioListModels(endpoint).then(ids => {
+        localModelCache.set(endpoint, { ids, at: Date.now() });
+        return ids;
+    }).finally(() => localModelRequests.delete(endpoint));
+    localModelRequests.set(endpoint, request);
+    return request;
 }
 
 async function resolveLocalApiModel(endpoint, configuredModel) {
+    const wasCached = Date.now() - localModelCache.get(endpoint)?.at < LOCAL_MODEL_CACHE_TTL_MS;
     let ids = await getLocalApiModelIds(endpoint);
     if (configuredModel && ids.includes(configuredModel)) return configuredModel;
     // キャッシュ内に指定モデルが無い場合のみ1回リフレッシュして最新状態を確認する
-    if (configuredModel && localModelCache.has(endpoint)) {
+    if (configuredModel && wasCached) {
         ids = await getLocalApiModelIds(endpoint, { forceRefresh: true });
         if (ids.includes(configuredModel)) return configuredModel;
     }
@@ -266,11 +277,11 @@ async function translateLocalApiWithLimitedParallelism({
     onUsage,
     sourceLang,
     roles,
-    pageContext, requestFetch, onItem
+    pageContext, requestFetch, requestFetchForItem, onItem
 }) {
     if (isPlamo3TranslateModel(model)) {
         return translateBatch(texts, targetLang, endpoint, model, onUsage, sourceLang, {
-            requestFetch, concurrency: translationNetworkLimit, onItem
+            requestFetch, requestFetchForItem, concurrency: translationNetworkLimit, onItem
         });
     }
 
@@ -307,7 +318,8 @@ async function translateLocalApiWithLimitedParallelism({
                     model,
                     onUsage,
                     sourceLang,
-                    { roles: chunk.roles, pageContext, requestFetch }
+                    { roles: chunk.roles, pageContext, requestFetch: maxItems === 1 && requestFetchForItem
+                        ? requestFetchForItem(i) : requestFetch }
                 ),
                 maxParallel
             );
@@ -379,7 +391,18 @@ const MODEL_PRICING = {
 /**
  * API使用量を storage.local に記録する
  */
-async function recordUsage(model, inputTokens, outputTokens) {
+let usageQueue = Promise.resolve();
+function updateUsage(task) {
+    const write = usageQueue.then(task);
+    usageQueue = write.catch(() => {});
+    return write;
+}
+
+function recordUsage(model, inputTokens, outputTokens) {
+    return updateUsage(() => persistUsage(model, inputTokens, outputTokens));
+}
+
+async function persistUsage(model, inputTokens, outputTokens) {
     try {
         const result = await chrome.storage.local.get(USAGE_STORAGE_KEY);
         const usage = result[USAGE_STORAGE_KEY] || {
@@ -492,7 +515,7 @@ if (chrome.contextMenus?.onClicked) {
                 await logger.warn('background', 'コンテキストメニュー: APIキー/エンドポイント未設定');
                 return;
             }
-            const settings = await settingsStorage.get(['targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism']);
+            const settings = await settingsStorage.get(['targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
             const targetLang = targetLangOverride || settings.targetLang || '日本語';
             const batchMaxChars = resolveBatchMaxChars(settings.batchMaxChars);
 
@@ -500,7 +523,7 @@ if (chrome.contextMenus?.onClicked) {
             await ensureContentScript(tab.id, info.frameId || 0);
 
             chrome.tabs.sendMessage(tab.id, {
-                type: 'TRANSLATE_SELECTION',
+                type: 'TRANSLATE_SELECTION', translationRevision: settings.translationRevision ?? null,
                 targetLang,
                 batchMaxChars, contextAwareParallel: !!settings.contextAwareParallel, contextParallelism: normalizeContextParallelism(settings.contextParallelism)
             }, { frameId: info.frameId || 0 }).catch(async (err) => {
@@ -527,17 +550,17 @@ if (chrome.commands?.onCommand) {
                 await logger.warn('background', 'ショートカット: APIキー/エンドポイント未設定');
                 return;
             }
-            const settings = await settingsStorage.get(['targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism']);
+            const settings = await settingsStorage.get(['targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
             const targetLang = settings.targetLang || '日本語';
             const batchMaxChars = resolveBatchMaxChars(settings.batchMaxChars);
 
-            await logger.info('background', `ショートカットで翻訳開始: ${tab.url}`);
+            await logger.info('background', 'ショートカットで翻訳開始');
             triggerLocalModelPrewarm();
 
             await ensureContentScript(tab.id);
 
             chrome.tabs.sendMessage(tab.id, {
-                type: 'START_TRANSLATION',
+                type: 'START_TRANSLATION', translationRevision: settings.translationRevision ?? null,
                 targetLang,
                 batchMaxChars, contextAwareParallel: !!settings.contextAwareParallel, contextParallelism: normalizeContextParallelism(settings.contextParallelism)
             }, { frameId: 0 }).catch(async (err) => {
@@ -610,7 +633,7 @@ async function updateNotebookSession(context, update) {
 
 function newNotebookSession(context, message) {
     return { url: context.top.url, documentId: context.top.documentId,
-        id: crypto.randomUUID(), action: message.action,
+        id: crypto.randomUUID(), action: message.action, translationRevision: message.translationRevision ?? null,
         targetLang: message.targetLang || '日本語', batchMaxChars: resolveBatchMaxChars(message.batchMaxChars), contextAwareParallel: !!message.contextAwareParallel, contextParallelism: normalizeContextParallelism(message.contextParallelism) };
 }
 
@@ -622,7 +645,7 @@ async function sendNotebookSession(context, frame, session) {
     return chrome.tabs.sendMessage(context.tabId, {
         type: session.action === 'START_TRANSLATION' ? 'START_NOTEBOOK_TRANSLATION' : session.action,
         targetLang: session.targetLang, batchMaxChars: session.batchMaxChars, contextAwareParallel: !!session.contextAwareParallel, contextParallelism: normalizeContextParallelism(session.contextParallelism),
-        notebookSessionId: session.id, notebookHost: new URL(context.top.url).hostname
+        notebookSessionId: session.id, translationRevision: session.translationRevision, notebookHost: new URL(context.top.url).hostname
     }, frame.documentId ? { documentId: frame.documentId } : { frameId: frame.frameId });
 }
 
@@ -650,7 +673,7 @@ async function handleNotebookReady(sender) {
     const context = await notebookContext(sender);
     const session = await updateNotebookSession(context, async current => {
         if (current) return current;
-        const settings = await settingsStorage.get(['autoTranslate', 'targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism']);
+        const settings = await settingsStorage.get(['autoTranslate', 'targetLang', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
         if (!settings.autoTranslate) return null;
         return newNotebookSession(context, { ...settings, action: 'START_TRANSLATION' });
     });
@@ -703,11 +726,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
     }
 
-    if (message.type === 'GET_SETTINGS') {
-        handleGetSettings(sendResponse);
-        return true;
-    }
-
     if (message.type === 'LOG') {
         handleLog(message);
         return false;
@@ -734,7 +752,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === 'CLEAR_CACHE') {
-        const host = message.host; // undefined なら全削除
+        const host = message.host?.toLowerCase(); // undefined なら全削除
+        if (host) siteEpoch.set(host, ++epochCounter);
+        else { cacheEpoch = ++epochCounter; siteEpoch.clear(); }
         const clearFn = host ? clearSiteCache(host) : clearCache();
         clearFn
             .then(() => {
@@ -767,8 +787,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'TRANSLATION_CANCELLED',
         'TRANSLATION_ERROR'
     ]);
-    if (forwardToExtensionPages.has(message.type) && sender.tab) {
-        chrome.runtime.sendMessage(message).catch(() => { });
+    if (sender.tab && !sender.frameId && message.type === 'TRANSLATION_WAIT_EXPIRED') {
+        automaticStarts.delete(sender.tab.id);
+    }
+    if (sender.tab && ['TRANSLATION_CANCELLED', 'RETIRE_TRANSLATION'].includes(message.type)) {
+        const key = operationKey(sender);
+        const operation = operations.get(key);
+        if (message.operationId && operation?.id && operation.id !== message.operationId) return false;
+        operations.set(key, { id: message.operationId, cancelled: true });
+        drainTranslationNetwork();
+    }
+    if (forwardToExtensionPages.has(message.type) && sender.tab && !sender.frameId) {
+        if (['TRANSLATION_ERROR', 'TRANSLATION_CANCELLED'].includes(message.type)) automaticStarts.delete(sender.tab.id);
+        chrome.runtime.sendMessage({ ...message, tabId: sender.tab.id, documentId: sender.documentId }).catch(() => { });
         return false;
     }
 });
@@ -785,12 +816,21 @@ let translationNetworkActive = 0;
 let routeSequence = 0;
 const translationNetworkQueue = [];
 const translationRoutes = new Map();
+const operations = new Map();
+const operationKey = sender => `${sender.tab.id}:${sender.frameId || 0}:${sender.documentId || ''}`;
+function forgetOperations(tabId) {
+    for (const key of operations.keys()) if (key.startsWith(`${tabId}:`)) operations.delete(key);
+}
+let epochCounter = 0, cacheEpoch = 0;
+const siteEpoch = new Map();
+const currentEpoch = host => siteEpoch.get((host || '_unknown').toLowerCase()) ?? cacheEpoch;
 const translationDocuments = new Map();
 function retireTranslationRoute(tabId, url, force = false) {
     let key;
     try { key = translationPageKey(url); } catch { key = null; }
     const previous = translationRoutes.get(tabId);
     if (!force && previous?.key === key) return;
+    forgetOperations(tabId);
     translationRoutes.set(tabId, { key, priority: ++routeSequence });
     drainTranslationNetwork();
     chrome.tabs.sendMessage(tabId, { type: 'TRANSLATION_PAGE_CHANGED', pageKey: key }).catch(() => {});
@@ -807,12 +847,25 @@ function translationConsumer(sender, message) {
     const documents = translationDocuments.get(tabId);
     const documentId = sender.documentId;
     const frameId = sender.frameId || 0;
+    // Explicit selections have their own lifecycle and must not supersede page work.
+    const selection = message.roles?.[0] === 'selection';
+    const key = operationKey(sender);
+    let operation = operations.get(key);
+    if (!selection && (!operation || operation.id !== message.operationId ||
+        (operation.cancelled && !message.operationId))) {
+        operation = { id: message.operationId };
+        operations.set(key, operation);
+    }
+    const live = () => selection || (!operation.cancelled && operations.get(key) === operation);
     let matches = true;
     if (sender.frameId === 0 && message.sourcePageUrl) {
         try { matches = translationPageKey(message.sourcePageUrl) === route.key; } catch { matches = false; }
     }
-    return Object.assign(() => matches && translationRoutes.get(tabId) === route &&
-        (!documentId || !documents?.has(frameId) || documents.get(frameId) === documentId), { priority: route.priority });
+    const block = status => {
+        if (!selection && operation.id) operation.authFailure = status;
+    };
+    return Object.assign(() => matches && live() && (selection || !operation.authFailure) && translationRoutes.get(tabId) === route &&
+        (!documentId || !documents?.has(frameId) || documents.get(frameId) === documentId), { priority: route.priority, block });
 }
 function staleTranslationError() {
     return Object.assign(new Error('旧ページの未送信リクエストを停止しました'), { name: 'StaleTranslationError' });
@@ -832,7 +885,7 @@ function drainTranslationNetwork() {
         });
     }
 }
-function scheduledTranslationFetch(url, init, timeout = 60000, isNeeded, priority) {
+function scheduledTranslationFetch(url, init, timeout = 60000, isNeeded, priority, onAuthFailure) {
     return new Promise((resolve, reject) => {
         translationNetworkQueue.push({ resolve, reject, isNeeded, priority, run: async () => {
             if (!isNeeded()) throw staleTranslationError();
@@ -843,6 +896,7 @@ function scheduledTranslationFetch(url, init, timeout = 60000, isNeeded, priorit
                 // at actual dispatch, and retain the slot until the response body arrives.
                 const { requestFetch, signal, ...requestInit } = init;
                 const response = await fetch(url, { ...requestInit, signal: controller.signal });
+                if (response.status === 401 || response.status === 403) onAuthFailure?.(response.status);
                 await response.clone().arrayBuffer();
                 return response;
             } finally { clearTimeout(timer); }
@@ -870,9 +924,19 @@ async function shareTranslationBatch(keys, run, consumer = () => true) {
         const activeConsumers = () => owned.flatMap(item =>
             [...(pendingTranslations.get(item.key)?.consumers || [])]).filter(isActive => isActive());
         const isNeeded = () => activeConsumers().length > 0;
+        const block = status => activeConsumers().forEach(c => c.block?.(status));
         const priority = () => Math.max(0, ...activeConsumers().map(isActive => isActive.priority || 0));
-        Promise.resolve().then(() => run(owned.map(item => item.index), isNeeded, priority)).then(values => {
-            owned.forEach((item, i) => item.resolve(values[i] ?? null));
+        const itemNeeded = i => [...(pendingTranslations.get(owned[i].key)?.consumers || [])].some(active => active());
+        Promise.resolve().then(async () => {
+            const active = owned.map((item, i) => ({ ...item, i })).filter(item => itemNeeded(item.i));
+            if (!active.length) throw staleTranslationError();
+            const values = await run(active.map(item => item.index), isNeeded, priority,
+                i => itemNeeded(active[i].i), block);
+            const output = Array(owned.length).fill(null);
+            active.forEach((item, j) => { output[item.i] = values[j] ?? null; });
+            return output;
+        }).then(values => {
+            owned.forEach((item, i) => item.resolve(values[i]));
         }, error => owned.forEach(item => item.reject(error))).finally(() => {
             owned.forEach(item => pendingTranslations.delete(item.key));
         });
@@ -890,7 +954,8 @@ function translationScope(provider, model, sourceLang, endpoint, context, role) 
         context?.pageLang || '', context?.reference || '', role || 'body']);
 }
 
-async function handleTranslate(message, sendResponse, sender = {}) {
+async function handleTranslate(message, sendResponse, sender = {}, resolvedModel, epoch = currentEpoch(message.host)) {
+    const canCache = () => !message.privateSelection && epoch === currentEpoch(message.host);
     const consumer = translationConsumer(sender, message);
     let translationError = '';
     let previewPromise = null, previewController = null, previewTimer = null;
@@ -907,7 +972,12 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         ]);
         translationNetworkLimit = settings.contextAwareParallel ? normalizeContextParallelism(settings.contextParallelism) : 3;
         const provider = normalizeProvider(settings.apiProvider);
-        const verboseLog = !!settings.verboseLog;
+        if (message.translationRevision !== undefined &&
+            message.translationRevision !== (settings.translationRevision ?? null)) {
+            sendResponse({ success: false, permanent: true, error: '設定が変更されました。翻訳を再開してください。' });
+            return;
+        }
+        if (settings.verboseLog) logger.info('background', `翻訳受付 件数=${texts.length} 待機中=${translationNetworkQueue.length} 実行中=${translationNetworkActive}`);
 
         let apiKey, model;
         if (provider === 'openrouter') {
@@ -948,13 +1018,13 @@ async function handleTranslate(message, sendResponse, sender = {}) {
             const err = provider === 'lmstudio'
                 ? 'ローカルAPIのエンドポイントが設定されていません。'
                 : 'APIキーが設定されていません。ポップアップから設定してください。';
-            logger.error('background', err);
-            sendResponse({ success: false, error: err });
+            logger.error('background', '翻訳結果を取得できませんでした');
+            sendResponse({ success: false, error: err, permanent: /\b(?:401|403)\b/.test(err) });
             return;
         }
 
         if (provider === 'lmstudio') {
-            model = await resolveLocalApiModel(apiKey, model);
+            model = resolvedModel || model;
             if (typeof isPlamo3TranslateModel === 'function' && isPlamo3TranslateModel(model) && !settings.contextAwareParallel) {
                 translationNetworkLimit = LOCAL_API_PLAMO3_DEFAULT_PARALLEL_REQUESTS;
             }
@@ -976,11 +1046,11 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         const memoryMissIndices = [];
         for (let i = 0; i < texts.length; i++) {
             const key = makeMemoryCacheKey(texts[i], JSON.stringify([targetLang, scopes[i]]), host);
-            const cachedValue = memoryCache.get(key);
+            const cachedValue = canCache() ? memoryCache.get(key) : null;
             if (isValidTranslatedText(cachedValue)) {
                 memoryCached.set(i, cachedValue);
             } else {
-                if (memoryCache.has(key)) memoryCache.delete(key);
+                if (canCache() && memoryCache.has(key)) memoryCache.delete(key);
                 memoryMissIndices.push(i);
             }
         }
@@ -997,7 +1067,7 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         // 2層目: storage.local キャッシュチェック（メモリミス分のみ）
         const storageCached = new Map(); // index -> translated
         let storageUncachedIndices = memoryMissIndices;
-        if (memoryMissIndices.length > 0) {
+        if (canCache() && memoryMissIndices.length > 0) {
             const memoryMissTexts = memoryMissIndices.map(i => texts[i]);
             const { cached: storageCacheResult, uncached, touchError, touchEvicted } = await checkBatchCache(memoryMissTexts, targetLang, host, memoryMissIndices.map(i => scopes[i]));
             if (touchEvicted) logger.info('background', `キャッシュ容量超過による削除: ${touchEvicted}件`);
@@ -1016,10 +1086,10 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                     storageCached.set(originalIdx, translated);
                 } else {
                     invalidStorageIndices.push(originalIdx);
-                    if (memoryCache.has(key)) memoryCache.delete(key);
+                    if (canCache() && memoryCache.has(key)) memoryCache.delete(key);
                     continue;
                 }
-                if (memoryCache.size < MEMORY_CACHE_MAX) {
+                if (canCache() && memoryCache.size < MEMORY_CACHE_MAX) {
                     memoryCache.set(key, translated);
                 }
             }
@@ -1037,8 +1107,16 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         // API 呼び出し（両キャッシュともミスした分のみ）
         let apiTranslations = [];
         if (storageUncachedIndices.length > 0) {
+            if (!consumer()) throw staleTranslationError();
+            if (provider === 'lmstudio' && !resolvedModel) {
+                const actual = await resolveLocalApiModel(apiKey, model);
+                if (actual !== model) {
+                    return handleTranslate({ ...message, translationRevision: settings.translationRevision ?? null },
+                        sendResponse, sender, actual, epoch);
+                }
+            }
             const uncachedTexts = storageUncachedIndices.map(i => texts[i]);
-            if (settings.googlePreviewEnabled && settings.googleTranslateApiKey &&
+            if (!message.privateSelection && settings.googlePreviewEnabled && settings.googleTranslateApiKey &&
                 message.previewRequestId && sender.tab?.id != null && consumer()) {
                 previewController = new AbortController();
                 // Bound the whole preview operation, including queueing and response bodies.
@@ -1072,10 +1150,14 @@ async function handleTranslate(message, sendResponse, sender = {}) {
             const promptOptions = { roles: uncachedRoles, pageContext: pageContext || null,
                 onDiagnostic: detail => {
                     if (detail.event === 'translation-error' && detail.message) translationError = detail.message;
-                    logger.warn('background', `${provider}応答診断: ${JSON.stringify(detail)}`);
+                    const { message: _rawMessage, ...safeDetail } = detail;
+                    logger.warn('background', `${provider}応答診断: ${JSON.stringify(safeDetail)}`);
                 } };
             const sharedKeys = storageUncachedIndices.map(i =>
                 makeMemoryCacheKey(texts[i], JSON.stringify([targetLang, scopes[i]]), host));
+            // A clear operation separates both cache writes and in-flight reservations.
+            const namespace = message.privateSelection ? `private-${++routeSequence}` : epoch;
+            const reservations = sharedKeys.map(key => JSON.stringify([namespace, settings.translationRevision, key]));
             const streamDestination = (isPlamoLocal && message.previewRequestId && sender.tab?.id != null)
                 ? (sender.documentId ? { documentId: sender.documentId } : { frameId: sender.frameId || 0 })
                 : null;
@@ -1087,15 +1169,17 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                     keyToBatchIndices.get(k).push(storageUncachedIndices[u]);
                 }
             }
-            apiTranslations = await shareTranslationBatch(sharedKeys, async (indices, isNeeded, priority) => {
-                const requestFetch = (url, init, timeout) => scheduledTranslationFetch(url, init, timeout, isNeeded, priority);
+            apiTranslations = await shareTranslationBatch(reservations, async (indices, isNeeded, priority, itemNeeded, block) => {
+                const requestFetchForItem = i => (url, init, timeout) =>
+                    scheduledTranslationFetch(url, init, timeout, () => itemNeeded(i), priority, block);
+                const requestFetch = (url, init, timeout) => scheduledTranslationFetch(url, init, timeout, isNeeded, priority, block);
                 const ownedTexts = indices.map(i => uncachedTexts[i]);
                 const ownedRoles = indices.map(i => uncachedRoles?.[i] || 'body');
                 const onItem = isPlamoLocal ? (ownedIdx, value) => {
                     if (!isValidTranslatedText(value)) return;
                     const sharedIdx = indices[ownedIdx];
                     const key = sharedKeys[sharedIdx];
-                    if (key && memoryCache.size < MEMORY_CACHE_MAX) {
+                    if (canCache() && key && memoryCache.size < MEMORY_CACHE_MAX) {
                         memoryCache.set(key, value);
                     }
                     if (!streamDestination || !consumer()) return;
@@ -1111,7 +1195,7 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                     translated = await translateLocalApiWithLimitedParallelism({
                         translateBatch, texts: ownedTexts, targetLang, endpoint: apiKey,
                         model, onUsage, sourceLang: lmstudioSourceLang,
-                        roles: ownedRoles, pageContext: promptOptions.pageContext, requestFetch, onItem
+                        roles: ownedRoles, pageContext: promptOptions.pageContext, requestFetch, requestFetchForItem, onItem
                     });
                 } else {
                     translated = await translateBatch(ownedTexts, targetLang, apiKey, model,
@@ -1119,11 +1203,12 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                 }
                 // Publish memory results before releasing reservations.
                 indices.forEach((index, j) => {
-                    if (isValidTranslatedText(translated[j]) && memoryCache.size < MEMORY_CACHE_MAX)
+                    if (canCache() && isValidTranslatedText(translated[j]) && memoryCache.size < MEMORY_CACHE_MAX)
                         memoryCache.set(sharedKeys[index], translated[j]);
                 });
                 return translated;
             }, consumer);
+            await usageQueue;
             const apiElapsed = Date.now() - apiStartTime;
 
             const avgMs = uncachedTexts.length > 0 ? Math.round(apiElapsed / uncachedTexts.length) : 0;
@@ -1143,23 +1228,10 @@ async function handleTranslate(message, sendResponse, sender = {}) {
                 `モデル=${model}, 言語=${targetLang}`
             );
 
-            // API結果をメモリキャッシュに保存
-            for (let j = 0; j < storageUncachedIndices.length; j++) {
-                const key = makeMemoryCacheKey(texts[storageUncachedIndices[j]], JSON.stringify([targetLang, scopes[storageUncachedIndices[j]]]), host);
-                const translated = apiTranslations[j];
-                if (isValidTranslatedText(translated)) {
-                    if (memoryCache.size < MEMORY_CACHE_MAX) {
-                        memoryCache.set(key, translated);
-                    }
-                } else if (memoryCache.has(key)) {
-                    memoryCache.delete(key);
-                }
-            }
-
             // 保存結果を確定してから応答する。失敗しても翻訳結果は返す。
             const savedCount = apiTranslations.filter(isValidTranslatedText).length;
             const cacheableTranslations = apiTranslations.map(t => isValidTranslatedText(t) ? t : null);
-            await saveBatchToCache(uncachedTexts, targetLang, cacheableTranslations, host, storageUncachedIndices.map(i => scopes[i]))
+            if (canCache() && savedCount) await saveBatchToCache(uncachedTexts, targetLang, cacheableTranslations, host, storageUncachedIndices.map(i => scopes[i]))
                 .then(stats => logger.info('background', `キャッシュ保存完了: ${stats?.saved ?? savedCount}件 / 容量超過による削除=${stats?.evicted ?? 0}件 / 大きすぎる項目=${stats?.skipped ?? 0}件 / サイト容量=${((stats?.bytes ?? 0) / 1024 / 1024).toFixed(2)}MiB / 20MiB`))
                 .catch(e => logger.error('background', `キャッシュ保存エラー: ${e.message}`));
         }
@@ -1184,8 +1256,8 @@ async function handleTranslate(message, sendResponse, sender = {}) {
         stopPreview();
         if (translatedCount === 0) {
             const err = translationError || `${provider} から有効な翻訳結果を取得できませんでした（モデル=${model}）`;
-            logger.error('background', err);
-            sendResponse({ success: false, error: err });
+            logger.error('background', '翻訳結果を取得できませんでした');
+            sendResponse({ success: false, error: err, permanent: /\b(?:401|403)\b/.test(err) });
             return;
         }
 
@@ -1195,8 +1267,9 @@ async function handleTranslate(message, sendResponse, sender = {}) {
     } catch (error) {
         if (previewPromise) await previewPromise;
         stopPreview();
-        logger.error('background', `翻訳エラー: ${error.message}`, error.stack);
-        sendResponse({ success: false, error: error.message });
+        logger.error('background', `翻訳エラー ${error.status || error.name}`);
+        sendResponse({ success: false, error: error.message,
+            permanent: !!error.status || error.name === 'StaleTranslationError' });
     }
 }
 
@@ -1213,22 +1286,8 @@ async function handleTestApiKey(message, sendResponse) {
         await logger.info('background', `APIキーテスト結果: ${isValid ? '有効' : '無効'}`);
         sendResponse({ success: true, isValid });
     } catch (error) {
-        await logger.error('background', `APIキーテストエラー: ${error.message}`, error.stack);
+        await logger.error('background', `APIキーテストエラー ${error.status || error.name}`);
         sendResponse({ success: false, isValid: false, error: error.message });
-    }
-}
-
-/**
- * 設定の取得リクエストを処理する
- */
-async function handleGetSettings(sendResponse) {
-    try {
-        await cleanupRemovedProviderSettings();
-        const settings = await settingsStorage.get(['apiKey', 'targetLang', 'model']);
-        sendResponse({ success: true, settings });
-    } catch (error) {
-        await logger.error('background', `設定取得エラー: ${error.message}`);
-        sendResponse({ success: false, error: error.message });
     }
 }
 
@@ -1245,6 +1304,7 @@ function handleLog(message) {
  */
 async function handleGetUsage(sendResponse) {
     try {
+        await usageQueue;
         const result = await chrome.storage.local.get(USAGE_STORAGE_KEY);
         sendResponse({ success: true, usage: result[USAGE_STORAGE_KEY] || null, pricing: MODEL_PRICING });
     } catch (error) {
@@ -1257,7 +1317,7 @@ async function handleGetUsage(sendResponse) {
  */
 async function handleClearUsage(sendResponse) {
     try {
-        await chrome.storage.local.remove(USAGE_STORAGE_KEY);
+        await updateUsage(() => chrome.storage.local.remove(USAGE_STORAGE_KEY));
         sendResponse({ success: true });
     } catch (error) {
         sendResponse({ success: false, error: error.message });
@@ -1305,7 +1365,7 @@ async function scheduleAutomaticTranslation(tabId, url) {
     const request = { pageKey };
     automaticStarts.set(tabId, request);
     try {
-        const settings = await settingsStorage.get(['targetLang', 'autoTranslate', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism']);
+        const settings = await settingsStorage.get(['targetLang', 'autoTranslate', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
         if (!settings.autoTranslate || !await getActiveProviderCredential()) {
             if (automaticStarts.get(tabId) === request) automaticStarts.delete(tabId);
             return;
@@ -1318,9 +1378,9 @@ async function scheduleAutomaticTranslation(tabId, url) {
         if (translationPageKey(tab.url) !== pageKey) return;
         await ensureContentScript(tabId);
         if (automaticStarts.get(tabId) !== request) return;
-        await logger.info('background', `自動翻訳開始: ${pageKey}`);
+        await logger.info('background', '自動翻訳開始');
         await chrome.tabs.sendMessage(tabId, {
-            type: 'START_TRANSLATION', automatic: true, pageKey,
+            type: 'START_TRANSLATION', translationRevision: settings.translationRevision ?? null, automatic: true, pageKey,
             targetLang: settings.targetLang || '日本語',
             batchMaxChars: resolveBatchMaxChars(settings.batchMaxChars),
             contextAwareParallel: !!settings.contextAwareParallel,
@@ -1344,6 +1404,7 @@ chrome.webNavigation.onCommitted?.addListener(details => {
 });
 chrome.tabs.onRemoved?.addListener(tabId => {
     automaticStarts.delete(tabId);
+    forgetOperations(tabId);
     translationRoutes.delete(tabId);
     translationDocuments.delete(tabId);
     drainTranslationNetwork();

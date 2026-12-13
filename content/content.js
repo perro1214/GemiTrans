@@ -21,7 +21,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
     function relayNotebookControl(message) {
         if (!isKaggleNotebookPage) return Promise.resolve({ success: true, frames: 0 });
-        return safeSendMessage({ type: 'NOTEBOOK_CONTROL', action: message.type,
+        return safeSendMessage({ type: 'NOTEBOOK_CONTROL', action: message.type, translationRevision: message.translationRevision,
             targetLang: message.targetLang, batchMaxChars: message.batchMaxChars, contextAwareParallel: !!message.contextAwareParallel, contextParallelism: normalizeContextParallelism(message.contextParallelism) });
     }
 
@@ -31,6 +31,9 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      */
     function safeSendMessage(message) {
         try {
+            if (message.type.startsWith('TRANSLATION_') && !message.operationId) {
+                message = { ...message, operationId: state.operationId };
+            }
             if (message.type === 'TRANSLATE') {
                 message = { ...message, sourcePageUrl: state.sourcePageUrl || location.href };
             }
@@ -84,11 +87,38 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         translatedTextCache: new Map()
     };
 
+    function rememberTranslation(key, value) {
+        const cache = state.translatedTextCache;
+        cache.delete(key);
+        if (cache.size >= 2000) cache.delete(cache.keys().next().value);
+        cache.set(key, value);
+    }
+
     function isCurrentGeneration(generation) {
         return state.generation === generation && !state.isCancelled;
     }
 
     // サイト側で変更されたノードの古い復元情報を破棄する。
+    function pruneDetachedNodes() {
+        if (state.outlineNodes) state.outlineNodes = state.outlineNodes.filter(x => x.node.isConnected);
+        for (const node of pendingMutationNodes.keys()) {
+            if (!node.isConnected) pendingMutationNodes.delete(node);
+        }
+        for (const node of state.originalTexts.keys()) {
+            if (node.isConnected) continue;
+            removeTranslationUnderline(node);
+            state.originalTexts.delete(node);
+            state.appliedTexts.delete(node);
+            state.previewTexts.delete(node);
+        }
+        for (const el of state.translatedElements) {
+            if (!el.isConnected || !Array.from(el.childNodes || []).some(n => state.originalTexts.has(n))) {
+                el.classList?.remove('llm-translated');
+                state.translatedElements.delete(el);
+            }
+        }
+    }
+
     function forgetChangedTranslation(node) {
         if (!state.originalTexts.has(node) || node.textContent === state.appliedTexts.get(node)) return;
         removeTranslationUnderline(node);
@@ -98,7 +128,6 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         const parent = node.parentElement;
         if (parent && !Array.from(parent.childNodes).some(n => state.originalTexts.has(n))) {
             parent.classList.remove('llm-translated');
-            parent.removeAttribute('data-original-text');
             state.translatedElements.delete(parent);
         }
     }
@@ -109,12 +138,47 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     const previewRequests = new Map();
     async function requestPageTranslation(message, batch, textToNodes, onItemApplied = null) {
         const generation = state.generation;
+        if (state.permanentError) return { success: false, permanent: true, error: '翻訳を停止しました' };
+        // Only dispatch unchanged, still eligible sources. Keep caller indices stable.
+        const indices = [];
+        const active = [];
+        for (const [i, item] of batch.entries()) {
+            const live = (textToNodes?.get(item.cacheKey) || [item]).find(({ node }) =>
+                node.isConnected && isTranslatableTextNode(node) &&
+                (state.previewTexts.get(node) ?? node.textContent).trim() === item.text);
+            if (live) {
+                indices.push(i);
+                active.push({ ...item, node: live.node });
+            }
+        }
+        if (!active.length) return { success: true, translatedTexts: batch.map(() => null) };
+        if (state.contextAwareParallel) {
+            if (state.outlineNodes) {
+                state.contextOutline = state.outlineNodes.filter(({ node, text }) => node.isConnected &&
+                    isAllowedParent(node.parentElement) && (state.originalTexts.get(node) ?? node.textContent).trim() === text)
+                    .map(x => x.text).join(' / ').slice(0, 500);
+            }
+            prepareContextItems(active);
+            message.pageContext = contextForBatch(active, getPageContext());
+        }
+        message.texts = active.map(x => x.text);
+        message.roles = active.map(x => x.role || 'body');
         const requestId = `${generation}:${++previewSequence}`;
         previewRequests.set(requestId, {
-            generation, batch, textToNodes, streamedIndices: new Set(), onItemApplied
+            generation, batch: active, textToNodes, streamedIndices: new Set(), onItemApplied
         });
         try {
-            return await safeSendMessage({ ...message, previewRequestId: requestId });
+            const reply = await safeSendMessage({ ...message, previewRequestId: requestId,
+                operationId: state.operationId, translationRevision: state.translationRevision });
+            if (reply?.permanent && isCurrentGeneration(generation)) {
+                state.permanentError = true;
+                state.automaticPageKey = null;
+                stopMutationObserver();
+            }
+            if (!reply?.success || active.length === batch.length) return reply;
+            const translatedTexts = batch.map(() => null);
+            indices.forEach((i, j) => { translatedTexts[i] = reply.translatedTexts[j]; });
+            return { ...reply, translatedTexts };
         } finally {
             previewRequests.delete(requestId);
         }
@@ -149,7 +213,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             if (!Number.isInteger(entry.index)) continue;
             const item = pending.batch[entry.index];
             if (!item || !isSafeTranslationText(entry.text)) continue;
-            if (item.cacheKey) state.translatedTextCache.set(item.cacheKey, entry.text);
+            if (item.cacheKey) rememberTranslation(item.cacheKey, entry.text);
             const nodes = pending.textToNodes?.get(item.cacheKey) || [item];
             for (const { node } of nodes) {
                 applyTranslationToNode(node, entry.text, item.text, false);
@@ -163,6 +227,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
     // MutationObserver 関連（動的コンテンツ監視）
     let mutationObserver = null;
+    let initialWaitTimer = null;
     let mutationDebounceTimer = null;
     let mutationFirstPendingAt = 0; // 連続ミューテーション発生時の debounce 上限計算用
     const pendingMutationNodes = new Map(); // node -> {text, role} のバッファ（重複防止）
@@ -209,10 +274,9 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
     // 高頻度で更新される要素を追跡するためのカウンタ
     // Text node -> { count, firstSeen, text }
-    const volatileNodeTracker = new Map();
+    const volatileNodeTracker = new WeakMap();
     const VOLATILE_WINDOW_MS = 3000;   // この期間内に
     const VOLATILE_THRESHOLD = 3;       // この回数以上変化したら揮発性と判定
-    let volatileCleanupTimer = null;
 
     /**
      * 翻訳プロンプトに「そのページが何か」を伝えるためのメタ情報を作る。
@@ -640,8 +704,6 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         forgetChangedTranslation(node);
         const parent = node.parentElement;
         if (!parent) return false;
-        if (isNotebookDocument && (!parent.closest(NOTEBOOK_MARKDOWN) || parent.closest(NOTEBOOK_NON_PROSE))) return false;
-        if (SKIP_TAGS.has(parent.tagName)) return false;
         if (parent.id === 'llm-translate-tooltip') return false;
         if (parent.id === 'llm-translate-badge') return false;
 
@@ -651,15 +713,21 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (NUMERIC_ONLY_RE.test(text)) return false;
         if (!HAS_LETTER_RE.test(text)) return false;
 
+        return isAllowedParent(parent);
+    }
+
+    function isAllowedParent(parent) {
+        if (!parent || SKIP_TAGS.has(parent.tagName)) return false;
+        if (isNotebookDocument && (!parent.closest(NOTEBOOK_MARKDOWN) || parent.closest(NOTEBOOK_NON_PROSE))) return false;
         // body まで一度だけ上がりつつ、全除外条件を評価する
         // icon class 判定は旧実装との整合のため、最初に class 属性を持つ祖先のみで行う。
         let iconCheckDone = false;
-        for (let el = parent; el && el !== document.body && el.nodeType === 1; el = el.parentElement) {
+        for (let el = parent; el?.nodeType === 1; el = el.parentElement || el.getRootNode?.()?.host) {
             const tag = el.tagName;
             if (tag === 'PRE' || tag === 'CODE') return false;
 
-            if (el.getAttribute('contenteditable') === 'true') return false;
-            if (el.getAttribute('translate') === 'no') return false;
+            if (el.isContentEditable || ['', 'true', 'plaintext-only'].includes(el.getAttribute?.('contenteditable')?.toLowerCase())) return false;
+            if (el.getAttribute('translate')?.toLowerCase() === 'no') return false;
             if (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('hidden') !== null) return false;
             const ariaLive = el.getAttribute('aria-live');
             if (ariaLive === 'assertive' || ariaLive === 'polite') return false;
@@ -737,7 +805,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         const group = semanticContainer(item);
         if (!group) return '';
         const excerpt = (element, limit) => element ? collectTextNodesInTree(element)
-            .map(x => state.originalTexts.get(x.node) || x.text).join(' ').replace(/\s+/g, ' ').slice(0, limit) : '';
+            .map(x => ({ ...x, text: state.originalTexts.get(x.node) || x.text }))
+            .filter(x => needsTargetTranslation(x)).map(x => x.text).join(' ').replace(/\s+/g, ' ').slice(0, limit) : '';
         return [excerpt(group.previousElementSibling, 200), excerpt(group, 400),
             excerpt(group.nextElementSibling, 200)].filter(Boolean).join(' | ');
     }
@@ -867,9 +936,12 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * @returns {boolean} DOM を書き換えた場合 true
      */
     function applyTranslationToNode(node, translated, expectedOriginal, provisional = false) {
-        if (!node || !node.isConnected) return false;
+        if (!node?.isConnected || !isAllowedParent(node.parentElement)) return false;
+        if (!provisional && !state.previewTexts.has(node) && state.originalTexts.has(node) &&
+            node.textContent === state.appliedTexts.get(node) &&
+            state.originalTexts.get(node).trim() === expectedOriginal) return false;
         if (!isSafeTranslationText(translated)) {
-            contentLogger.warn(`無効な翻訳結果をスキップ: "${String(translated || '').slice(0, 80)}"`);
+            contentLogger.warn('無効な翻訳結果をスキップ');
             return false;
         }
         const currentText = node.textContent;
@@ -884,10 +956,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (expectedOriginal !== undefined) {
             const currentTrimmed = origFull.trim();
             if (currentTrimmed !== expectedOriginal) {
-                contentLogger.warn(
-                    `原文変化を検出、翻訳適用をスキップ: ` +
-                    `"${expectedOriginal.slice(0, 40)}…" → "${currentTrimmed.slice(0, 40)}…"`
-                );
+                contentLogger.warn('原文が変化したため適用を中止');
                 return false;
             }
         }
@@ -907,7 +976,6 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         const parent = node.parentElement;
         if (parent) {
             parent.classList.add('llm-translated');
-            parent.setAttribute('data-original-text', origFull);
             state.translatedElements.add(parent);
         }
         return true;
@@ -978,8 +1046,9 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         // ステップ2: API 未問い合わせの項目をまとめて送る（重複送信しないようにユニーク化）
         const textToNodes = new Map();
         for (const item of needsApi) {
-            if (!textToNodes.has(contentCacheKey(item))) textToNodes.set(contentCacheKey(item), []);
-            textToNodes.get(contentCacheKey(item)).push(item);
+            const key = contentCacheKey(item);
+            if (!textToNodes.has(key)) textToNodes.set(key, []);
+            textToNodes.get(key).push(item);
         }
         const uniqueItems = [...textToNodes.keys()].map((text) => {
             const first = textToNodes.get(text)[0];
@@ -1012,10 +1081,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 const translated = translatedTexts[j];
                 if (!translated) {
                     // null の場合は訳文未取得。API 失敗だけでなく未キャッシュ/無効キャッシュも含む。
-                    contentLogger.warn(`再スキャン時に翻訳結果なし: "${batch[j].text.slice(0, 50)}..."`);
+                    contentLogger.warn('再スキャン時に翻訳結果なし');
                     continue;
                 }
-                state.translatedTextCache.set(batch[j].cacheKey, translated);
+                rememberTranslation(batch[j].cacheKey, translated);
                 const nodes = textToNodes.get(batch[j].cacheKey) || [batch[j]];
                 for (const { node } of nodes) {
                     if (applyTranslationToNode(node, translated, batch[j].text)) apiApplied++;
@@ -1062,26 +1131,32 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * @param {function} onProgress - 進捗コールバック (current, total)
      * @returns {Promise<{ outcome: 'completed' | 'skipped' | 'cancelled' | 'busy' }>}
      */
-    async function translatePage(targetLang, batchMaxChars = 3000, onProgress) {
+    async function translatePage(targetLang, batchMaxChars = 3000, onProgress, start = {}) {
         if (state.isTranslating) return { outcome: 'busy' };
         // Each start needs an observer bound to its own generation, even if
         // the previous pass skipped a Japanese-looking loading shell.
         stopMutationObserver();
 
         // 既翻訳状態の場合はリセット（SPA遷移後の再翻訳に対応）
-        if (state.isTranslated) {
-            stopMutationObserver();
+        if (state.isTranslated || state.originalTexts.size) {
             restoreOriginal();
         }
 
         const generation = ++state.generation;
+        state.operationId = start.operationId || globalThis.crypto?.randomUUID?.() || `${Date.now()}-${generation}`;
+        state.translationRevision = start.translationRevision;
+        state.permanentError = false;
+        state.contextOutline = '';
+        state.outlineNodes = [];
         state.sourcePageUrl = location.href;
         state.isCancelled = false;
 
         state.translationTargetLang = targetLang;
         state.sourcePageLanguage = detectPageLanguage();
+        const collectStart = performance.now();
+        const allTextNodes = collectTextNodes();
         if (isTargetJapanese(targetLang)) {
-            const eligible = collectTextNodes();
+            const eligible = allTextNodes;
             const hasJapaneseText = eligible.length === 0 && (
                 /[\u3040-\u30ff\uff66-\uff9f]/.test(document.body?.innerText || '') ||
                 (document.body && collectTextNodesInTree(document.body).some(({text}) => /[\u3040-\u30ff\uff66-\uff9f]/.test(text))));
@@ -1104,10 +1179,9 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         let domElapsed = 0;
 
         try {
-            const collectStart = performance.now();
-            const allTextNodes = collectTextNodes();
             if (state.contextAwareParallel) {
-                state.contextOutline = allTextNodes.filter(x => /^h[1-6]$/.test(x.role)).map(x => x.text).join(' / ').slice(0, 500);
+                state.outlineNodes = allTextNodes.filter(x => /^h[1-6]$/.test(x.role)).slice(0, 125);
+                state.contextOutline = state.outlineNodes.map(x => x.text).join(' / ').slice(0, 500);
                 prepareContextItems(allTextNodes);
                 contentLogger.info(`文脈並列モード: 最大${normalizeContextParallelism(state.contextParallelism)}バッチ / 目標2600文字 / 参照文最大1200文字`);
             }
@@ -1116,8 +1190,9 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             // デデュープ: テキスト → ノード群のマップ（同一テキストは1回だけAPIに送信）
             const textToNodes = new Map();
             for (const item of allTextNodes) {
-                if (!textToNodes.has(contentCacheKey(item))) textToNodes.set(contentCacheKey(item), []);
-                textToNodes.get(contentCacheKey(item)).push(item);
+                const key = contentCacheKey(item);
+                if (!textToNodes.has(key)) textToNodes.set(key, []);
+                textToNodes.get(key).push(item);
             }
 
             // ユニークなテキストのみバッチ処理
@@ -1129,12 +1204,18 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
             contentLogger.info(`テキストノード収集完了: ${allTextNodes.length}件 (ユニーク: ${total}件)`);
 
-            if (total === 0 && isNotebookDocument) {
-                hideStatusBadge();
-                return { outcome: 'skipped', reason: 'no-markdown' };
-            }
             if (total === 0) {
-                throw new Error('翻訳可能なテキストが見つかりませんでした');
+                hideStatusBadge();
+                startMutationObserver(targetLang, batchMaxChars);
+                // Bound monitoring on empty shells. A later start can retry after expiry.
+                initialWaitTimer = setTimeout(() => {
+                    if (!isCurrentGeneration(generation) || state.originalTexts.size || pendingMutationNodes.size) return;
+                    stopMutationObserver();
+                    state.automaticPageKey = null;
+                    notebookOperation = null;
+                    safeSendMessage({ type: 'TRANSLATION_WAIT_EXPIRED' }).catch(() => {});
+                }, 120000);
+                return { outcome: 'skipped', reason: isNotebookDocument ? 'no-markdown' : 'empty' };
             }
 
             // ビューポート内要素を先頭へ優先配置してから文字数ベースで動的バッチ分割
@@ -1157,7 +1238,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             // 返るまで画面が更新されなかった。早いバッチから可視化することで
             // ユーザー知覚レイテンシを大幅に短縮する。
             await runWithConcurrency(batches, CONCURRENCY_LIMIT, async (batch, batchIndex) => {
-                if (!isCurrentGeneration(generation)) return null;
+                if (!isCurrentGeneration(generation) || state.permanentError) return null;
                 const texts = batch.map(item => item.text);
                 const roles = batch.map(item => item.role || 'body');
                 let streamedInBatch = 0;
@@ -1175,13 +1256,13 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                         type: 'TRANSLATE', texts, roles, pageContext: contextForBatch(batch, pageContext), targetLang, host: location.hostname
                     }, batch, textToNodes, onStreamedItem);
                 } catch (e) {
-                    contentLogger.error(`バッチ${batchIndex}送信失敗: ${e.message}`);
+                    contentLogger.error(`バッチ${batchIndex}送信失敗`);
                     translationError ||= e.message;
                     failedBatchCount++;
                     return null;
                 }
                 if (!response?.success) {
-                    contentLogger.error(`バッチ${batchIndex}翻訳失敗: ${response?.error || 'unknown'}`);
+                    contentLogger.error(`バッチ${batchIndex}翻訳失敗`);
                     translationError ||= response?.error || '';
                     failedBatchCount++;
                     return null;
@@ -1195,10 +1276,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 for (let j = 0; j < batch.length; j++) {
                     const translated = translatedTexts[j];
                     if (!translated) {
-                        contentLogger.warn(`翻訳結果なし: "${batch[j].text.slice(0, 50)}..."`);
+                        contentLogger.warn('翻訳結果なし');
                         continue;
                     }
-                    state.translatedTextCache.set(batch[j].cacheKey, translated);
+                    rememberTranslation(batch[j].cacheKey, translated);
                     const nodes = textToNodes.get(batch[j].cacheKey) || [batch[j]];
                     for (const { node } of nodes) {
                         applyTranslationToNode(node, translated, batch[j].text);
@@ -1241,7 +1322,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             let reconcileTotalApi = 0;
 
             // 最初の1パスは待機なしで即実行し、取りこぼし状況を素早く把握する
-            for (let pass = 0; pass < 3; pass++) {
+            for (let pass = 0; pass < 3 && !state.permanentError; pass++) {
                 if (!isCurrentGeneration(generation)) break;
                 // 初回以降のみ待機（ハイドレーション完了待ち）。待ち時間は短めに。
                 if (pass > 0) await new Promise((r) => setTimeout(r, 200));
@@ -1300,7 +1381,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             if (!isCurrentGeneration(generation)) return { outcome: 'cancelled' };
             showStatusBadge('❌ エラー', 'error');
             scheduleStatusBadgeHide(3000);
-            contentLogger.error(`翻訳エラー: ${error.message}`);
+            contentLogger.error('翻訳エラー');
             throw error;
         } finally {
             if (state.generation === generation) state.isTranslating = false;
@@ -1319,7 +1400,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         state.isTranslated = state.originalTexts.size > 0;
         stopMutationObserver();
         hideStatusBadge();
-        if (!isNotebookDocument) safeSendMessage({ type: 'TRANSLATION_CANCELLED' }).catch(() => {});
+        state.automaticPageKey = null;
+        safeSendMessage({ type: 'TRANSLATION_CANCELLED' }).catch(() => {});
         contentLogger.info('翻訳キャンセルリクエストを受信');
     }
 
@@ -1327,6 +1409,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * 翻訳を元に戻す
      */
     function restoreOriginal() {
+        if (state.operationId) safeSendMessage({ type: 'RETIRE_TRANSLATION', operationId: state.operationId }).catch(() => {});
         state.generation++;
         previewRequests.clear();
         state.notebookTranslating = false;
@@ -1347,7 +1430,6 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         for (const element of state.translatedElements) {
             try {
                 element.classList.remove('llm-translated');
-                element.removeAttribute('data-original-text');
             } catch (e) {
                 // 要素が既にDOMから削除されている場合は無視
             }
@@ -1361,6 +1443,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         state.appliedTexts.clear();
         state.translatedElements.clear();
         state.translatedTextCache.clear();
+        state.outlineNodes = [];
+        state.contextOutline = '';
         state.isTranslated = false;
         hideStatusBadge();
     }
@@ -1403,16 +1487,6 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 }
             } else {
                 volatileNodeTracker.set(node, { firstSeen: now, count: 1, text });
-                // 定期的にクリーンアップ
-                if (!volatileCleanupTimer) {
-                    volatileCleanupTimer = setTimeout(() => {
-                        volatileCleanupTimer = null;
-                        const cutoff = Date.now() - VOLATILE_WINDOW_MS * 2;
-                        for (const [el, e] of volatileNodeTracker) {
-                            if (e.firstSeen < cutoff) volatileNodeTracker.delete(el);
-                        }
-                    }, VOLATILE_WINDOW_MS * 3);
-                }
             }
         }
 
@@ -1510,7 +1584,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         // 接続中かつ未翻訳のノードのみに絞る
         const validItems = [];
         for (const [node, meta] of pendingMutationNodes) {
-            if (node.isConnected && !state.originalTexts.has(node) &&
+            if (node.isConnected && isTranslatableTextNode(node) && node.textContent.trim() === meta.text && !state.originalTexts.has(node) &&
                 needsTargetTranslation({ node, text: meta.text, role: meta.role }, targetLang)) {
                 validItems.push({ node, text: meta.text, role: meta.role });
             }
@@ -1518,6 +1592,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         pendingMutationNodes.clear();
 
         if (validItems.length === 0) return;
+        clearTimeout(initialWaitTimer);
+        initialWaitTimer = null;
 
         // 最初にコンテンツスクリプト内キャッシュで拾えるものを同期適用（再レンダー耐性）
         prepareContextItems(validItems);
@@ -1554,7 +1630,11 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
                 if (!isCurrentGeneration(generation)) return;
                 if (!response.success) {
-                    contentLogger.error(`動的コンテンツバッチ翻訳失敗: ${response.error}`);
+                    contentLogger.error('動的コンテンツバッチ翻訳失敗');
+                    if (response.permanent) {
+                        safeSendMessage({ type: 'TRANSLATION_ERROR', error: response.error }).catch(() => {});
+                        return;
+                    }
                     continue;
                 }
 
@@ -1563,11 +1643,11 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     const translated = translatedTexts[i];
                     if (!translated) continue;
                     // 以降の再レンダーで即時復元できるようキャッシュ
-                    state.translatedTextCache.set(batch[i].cacheKey, translated);
+                    rememberTranslation(batch[i].cacheKey, translated);
                     applyTranslationToNode(batch[i].node, translated, batch[i].text);
                 }
             } catch (e) {
-                contentLogger.error(`動的コンテンツ翻訳エラー: ${e.message}`);
+                contentLogger.error('動的コンテンツ翻訳エラー');
             } finally {
                 if (isCurrentGeneration(generation) && batch.some(({ node }) =>
                     state.previewTexts.has(node) && node.isConnected && node.textContent === state.appliedTexts.get(node))) {
@@ -1584,6 +1664,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * @param {number} batchMaxChars
      */
     function startMutationObserver(targetLang, batchMaxChars) {
+        if (state.permanentError) return;
+        pruneDetachedNodes();
         state.translationTargetLang = targetLang;
         if (mutationObserver) return; // 既に起動中
 
@@ -1594,6 +1676,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             if (!isCurrentGeneration(generation)) return;
             let hasNewNodes = false;
 
+            if (mutations.some(m => m.removedNodes?.length)) pruneDetachedNodes();
             for (const mutation of mutations) {
                 if (mutation.type === 'attributes') {
                     collectFromAddedNode(mutation.target);
@@ -1671,6 +1754,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * MutationObserver を停止する
      */
     function stopMutationObserver() {
+        clearTimeout(initialWaitTimer);
+        initialWaitTimer = null;
         if (mutationObserver) {
             mutationObserver.disconnect();
             mutationObserver = null;
@@ -1688,14 +1773,13 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * 取得できなければ null を返す。
      * @returns {{ element: HTMLInputElement|HTMLTextAreaElement, text: string, start: number, end: number } | null}
      */
-    function getInputSelection() {
-        const el = document.activeElement;
+    function getInputSelection(el = document.activeElement) {
         if (!el) return null;
         const tag = el.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') return null;
         // type="text" など選択可能な input のみ（number, email 等は selectionStart 非対応）
         if (tag === 'INPUT') {
-            const selectable = new Set(['text', 'search', 'url', 'tel', 'password', '']);
+            const selectable = new Set(['text', 'search', 'url', 'tel', '']);
             if (!selectable.has(el.type || '')) return null;
         }
         try {
@@ -1713,10 +1797,14 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     /**
      * 選択テキストを翻訳する（通常DOM選択 / input・textarea 内選択の両方に対応）
      */
-    async function translateSelection(targetLang) {
+    async function translateSelection(targetLang, translationRevision) {
         state.sourcePageUrl = location.href;
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        if (active?.type === 'password') return;
         // 1) input / textarea 内の選択を優先チェック
-        const inputSel = getInputSelection();
+        const inputSel = getInputSelection(active);
+        if (!inputSel && ['INPUT', 'TEXTAREA'].includes(active?.tagName)) return;
         // 2) 通常の DOM 選択
         const domSelection = window.getSelection();
         const generation = state.generation;
@@ -1733,6 +1821,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         }
 
         const isInputMode = !!inputSel;
+        const privateSelection = isInputMode || !!active?.isContentEditable ||
+            !!selectedRange?.startContainer?.parentElement?.isContentEditable;
         showStatusBadge('🔄 翻訳中...', 'translating');
 
         const startTime = performance.now();
@@ -1743,8 +1833,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             const response = await safeSendMessage({
                 type: 'TRANSLATE',
                 texts: [selectedText],
-                roles: ['selection'],
-                pageContext: getPageContext(),
+                roles: ['selection'], privateSelection, translationRevision,
+                pageContext: privateSelection ? null : getPageContext(),
                 targetLang,
                 host: location.hostname
             });
@@ -1755,14 +1845,18 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             }
 
             if (state.generation !== generation) return;
-            const translated = response.translatedTexts[0];
+            const raw = inputSel ? inputSel.value.slice(inputSel.start, inputSel.end) : rangeText;
+            const result = response.translatedTexts[0];
+            const translated = result && raw.replace(selectedText, () => result);
             const domStart = performance.now();
 
-            if (translated && translated !== selectedText) {
+            if (translated && translated !== raw) {
                 if (isInputMode) {
                     // input / textarea: 選択範囲を翻訳結果で置換
                     const el = inputSel.element;
-                    if (!el.isConnected || el.value !== inputSel.value) { hideStatusBadge(); return; }
+                    if (!el.isConnected || el.type === 'password' || el.value !== inputSel.value ||
+                        (el.getRootNode?.() || document).activeElement !== el ||
+                        el.selectionStart !== inputSel.start || el.selectionEnd !== inputSel.end) { hideStatusBadge(); return; }
                     const before = el.value.slice(0, inputSel.start);
                     const after = el.value.slice(inputSel.end);
                     el.value = before + translated + after;
@@ -1785,14 +1879,13 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                         currentRange.endOffset !== range.endOffset) { hideStatusBadge(); return; }
                     const span = document.createElement('span');
                     span.classList.add('llm-translated');
-                    span.setAttribute('data-original-text', selectedText);
                     span.textContent = translated;
 
                     range.deleteContents();
                     range.insertNode(span);
                     state.translatedElements.add(span);
                     // 原文復元用に保存
-                    state.originalTexts.set(span.firstChild, selectedText);
+                    state.originalTexts.set(span.firstChild, rangeText);
                     state.appliedTexts.set(span.firstChild, translated);
                     updateTranslationUnderline(span.firstChild);
                 }
@@ -1811,7 +1904,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             if (state.generation !== generation) return;
             showStatusBadge('❌ エラー', 'error');
             scheduleStatusBadgeHide(3000);
-            contentLogger.error(`選択テキスト翻訳エラー: ${error.message}`);
+            contentLogger.error('選択テキスト翻訳エラー');
         }
     }
 
@@ -1846,9 +1939,12 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             notebookHost = message.notebookHost || location.hostname;
             state.contextAwareParallel = !!message.contextAwareParallel;
             state.contextParallelism = normalizeContextParallelism(message.contextParallelism);
-            notebookOperation = translatePage(message.targetLang, message.batchMaxChars)
-                .then(result => ({ success: result.outcome !== 'partial', outcome: result.outcome, error: result.outcome === 'partial' ? `ノートブックに未反映${result.remaining}件${result.error ? `。原因: ${result.error}` : ''}` : undefined }))
-                .catch(error => ({ success: false, error: error.message }));
+            notebookOperation = translatePage(message.targetLang, message.batchMaxChars, null, message)
+                .then(result => {
+                    if (result.outcome === 'partial' && notebookSessionId === message.notebookSessionId) notebookOperation = null;
+                    return { success: result.outcome !== 'partial', outcome: result.outcome, error: result.outcome === 'partial' ? `ノートブックに未反映${result.remaining}件${result.error ? `。原因: ${result.error}` : ''}` : undefined };
+                })
+                .catch(error => { if (notebookSessionId === message.notebookSessionId) notebookOperation = null; return { success: false, error: error.message }; });
             notebookOperation.then(sendResponse);
             return true;
         }
@@ -1864,7 +1960,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 state.automaticPageKey = message.pageKey;
             }
             if (state.isTranslating || state.notebookTranslating) {
-                sendResponse({ success: true, alreadyTranslating: true });
+                sendResponse({ success: true, alreadyTranslating: true, operationId: state.operationId });
                 return false;
             }
 
@@ -1879,7 +1975,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     total,
                     phase: phase || null
                 }).catch(() => { });
-            });
+            }, message);
             const generation = state.generation;
             state.notebookTranslating = isKaggleNotebookPage;
             const frameOperation = relayNotebookControl(message).then(result => {
@@ -1902,6 +1998,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                         }
                         safeSendMessage({ type: 'TRANSLATION_COMPLETE' }).catch(() => { });
                     } else if (o === 'partial') {
+                        state.automaticPageKey = null;
                         safeSendMessage({ type: 'TRANSLATION_ERROR', error: `LLM翻訳が${result.remaining}件未完了です${result.previewRemaining ? `（うち${result.previewRemaining}件はGoogle仮訳を表示中）` : ''}。${result.error ? `原因: ${result.error}` : '再翻訳で再試行してください。'}` }).catch(() => {});
                     } else if (o === 'skipped') {
                         safeSendMessage({ type: 'TRANSLATION_SKIPPED', reason: result.reason }).catch(() => { });
@@ -1911,6 +2008,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 })
                 .catch(error => {
                     if (state.generation !== generation) return;
+                    state.automaticPageKey = null;
                     showStatusBadge('❌ エラー', 'error');
                     safeSendMessage({
                         type: 'TRANSLATION_ERROR',
@@ -1933,19 +2031,21 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         }
 
         if (message.type === 'GET_TRANSLATION_STATE') {
+            pruneDetachedNodes();
+            const canRestore = state.originalTexts.size > 0;
             if (isKaggleNotebookPage) {
                 relayNotebookControl(message).then(frames => sendResponse({
                     isTranslating: state.isTranslating || state.notebookTranslating || !!frames?.isTranslating,
-                    isTranslated: state.isTranslated || !!frames?.isTranslated
-                })).catch(() => sendResponse({ isTranslating: state.isTranslating, isTranslated: state.isTranslated }));
+                    operationId: state.operationId, isTranslated: canRestore || !!frames?.isTranslated
+                })).catch(() => sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, isTranslated: canRestore }));
                 return true;
             }
-            sendResponse({ isTranslating: state.isTranslating, isTranslated: state.isTranslated });
+            sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, isTranslated: canRestore });
             return false;
         }
 
         if (message.type === 'TRANSLATE_SELECTION') {
-            translateSelection(message.targetLang)
+            translateSelection(message.targetLang, message.translationRevision)
                 .then(() => sendResponse({ success: true }))
                 .catch(error => sendResponse({ success: false, error: error.message }));
             return true;

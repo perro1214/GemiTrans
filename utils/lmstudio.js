@@ -112,7 +112,6 @@ const REFUSAL_PATTERNS = [
     /適切な翻訳を提供することができません/,
     /文脈が提供されれば/,
     /より正確な翻訳/,
-    /申し訳(?:ありません|ございません)/,
     /翻訳することができません/,
     /cannot provide.*translation/i,
     /cannot.*accurately translate/i,
@@ -289,7 +288,8 @@ function estimateMaxTokens(model, totalChars, itemCount = 1) {
 
 function isNonRetryableLocalApiError(error) {
     const message = String(error?.message || error || '');
-    return /Repository Not Found/i.test(message)
+    return !!error?.status || error?.name === 'StaleTranslationError' ||
+        /Repository Not Found/i.test(message)
         || /Invalid username or password/i.test(message)
         || /Model not available/i.test(message)
         || /not loaded/i.test(message)
@@ -316,7 +316,7 @@ async function fetchWithRetry(url, options, maxRetries = MAX_RETRIES, timeoutMs 
 
             const errorData = await response.json().catch(() => ({}));
             const errorMessage = errorData?.error?.message || errorData?.error || response.statusText;
-            throw new Error(`Local API Error (${response.status}): ${errorMessage}`);
+            throw Object.assign(new Error(`Local API Error (${response.status}): ${errorMessage}`), { status: response.status });
         } catch (error) {
             clearTimeout(timeoutId);
             lastError = error;
@@ -363,7 +363,7 @@ async function callLMStudio(endpoint, model, prompt, onUsage, maxTokens, request
     }
 
     const choice = data.choices?.[0];
-    if (isPlamo && choice?.finish_reason === 'length') return '';
+    if (choice?.finish_reason && choice.finish_reason !== 'stop') return '';
     const content = isPlamo ? choice?.text : choice?.message?.content;
     if (content === undefined || content === null) {
         throw new Error('ローカルAPIから翻訳結果が返ってきませんでした');
@@ -384,9 +384,6 @@ function sanitizeTranslation(text) {
         .replace(LEAKED_ROLE_PAREN_RE, ' ')
         .replace(/\s{2,}/g, ' ')
         .trim();
-    if ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith('「') && out.endsWith('」'))) {
-        out = out.slice(1, -1).trim();
-    }
     return out;
 }
 
@@ -414,13 +411,15 @@ function looksLikeRefusal(output) {
  */
 function parseBatchResponse(responseText, expectedCount) {
     const results = new Array(expectedCount).fill(null);
+    const seen = new Set();
     let currentIdx = -1;
     let currentLines = [];
 
     function flush() {
         if (currentIdx >= 0 && currentIdx < expectedCount) {
             const value = currentLines.join('\n').trim();
-            results[currentIdx] = value || null;
+            results[currentIdx] = seen.has(currentIdx) ? null : value || null;
+            seen.add(currentIdx);
         }
     }
 
@@ -513,7 +512,8 @@ async function parallelTranslate(indices, texts, srcCode, tgtCode, endpoint, mod
                 if (value != null && typeof onItem === 'function') {
                     try { onItem(origIdx, value); } catch {}
                 }
-            } catch {
+            } catch (error) {
+                if (error.status) { cursor = indices.length; throw error; }
                 results[k] = null;
             }
         }
@@ -553,7 +553,7 @@ export async function translateBatch(
     const roles = Array.isArray(options.roles) ? options.roles : [];
     const pageContext = options.pageContext || null;
     // 個別フォールバック時に「どの原文がどの役割か」を維持するための配列
-    const perItemOptions = texts.map((_, i) => ({ requestFetch: options.requestFetch, role: roles[i], pageContext }));
+    const perItemOptions = texts.map((_, i) => ({ requestFetch: options.requestFetchForItem?.(i) || options.requestFetch, role: roles[i], pageContext }));
 
     if (texts.length === 1) {
         try {
@@ -645,8 +645,8 @@ export async function testApiKey(endpoint, model = DEFAULT_MODEL) {
  */
 export async function listModels(endpoint) {
     const url = `${normalizeEndpoint(endpoint)}/v1/models`;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const response = await fetch(url, { signal: globalThis.AbortSignal?.timeout?.(10000) });
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     const data = await response.json();
     return (data.data || []).map(m => m.id);
 }

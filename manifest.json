@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Page Translator",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "複数のLLMプロバイダーを使用してウェブページを翻訳するChrome拡張機能",
   "permissions": [
     "activeTab",
@@ -23,8 +23,11 @@
     "https://opencode.ai/*",
     "https://ai-gateway.lolipop.jp/*",
     "http://localhost/*",
-    "http://127.0.0.1/*",
-    "http://192.168.11.20/*"
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background/background.js",
