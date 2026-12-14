@@ -63,7 +63,7 @@ for (const name of ['gemitrans-gemma4', 'gemitrans-gemma4-e2b', 'gemitrans-hymt2
 
 function popupFixture() {
   const listeners = [];
-  const node = () => ({ addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} },
+  const node = () => ({ addEventListener() {}, setAttribute() {}, removeAttribute() {}, classList: { toggle() {}, add() {}, remove() {} },
     querySelector: () => ({}), style: {} });
   const fields = new Map(), grants = [];
   const sandbox = {

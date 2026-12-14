@@ -284,9 +284,9 @@ test('manifest only adds subframe injection for Kaggle notebook content', () => 
   assert.equal(subframe.length, 1); assert.deepEqual(subframe[0].matches, ['https://*.kaggleusercontent.com/kf/*']);
 });
 
-function cacheHarness() {
+function cacheHarness(clock = Date) {
   const data = {}; let fail = false;
-  const s = { TextEncoder, chrome: { storage: { local: {
+  const s = { Date: clock, TextEncoder, chrome: { storage: { local: {
     get: async key => structuredClone(key === null ? data : Object.fromEntries([key].flat().map(k => [k, data[k]]))),
     set: async values => { if (fail) throw new Error('disk full'); Object.assign(data, structuredClone(values)); },
     remove: async key => { for (const k of [key].flat()) delete data[k]; }
@@ -449,8 +449,11 @@ test('oversized item is skipped without displacing useful translations', async (
   assert.equal((await h.checkBatchCache(['A'],'ja','example')).cached.get(0),'訳A');
 });
 test('cache accesses survive the next save and protect the hot entry', async () => {
-  const h=cacheHarness();await h.saveBatchToCache(['A','B'],'ja',['訳A','訳B'],'example');
-  for(const entry of Object.values(h.data['cache:example'])) {entry.timestamp=1;entry.lastUsedAt=1;}
+  // The storage stub and the in-memory snapshot are separate copies. Advance both on one clock.
+  let now = 1000000;
+  const h = cacheHarness({ now: () => now });
+  await h.saveBatchToCache(['A','B'],'ja',['訳A','訳B'],'example');
+  now += 10;
   await h.touchBatchCache(['A'],'ja','example');
   await h.saveBatchToCache(['C'],'ja',['訳C'],'example');
   const entries=Object.values(h.data['cache:example']);

@@ -199,7 +199,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         }
         if (applied) {
             pending.previewApplied = true;
-            showStatusBadge('🔄 Google仮訳を表示中・LLM翻訳中', 'translating', 'preview');
+            showStatusBadge('Google仮訳を表示中・LLM翻訳中', 'translating', 'preview');
         }
     }
 
@@ -643,6 +643,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (!statusBadge) {
             statusBadge = document.createElement('div');
             statusBadge.id = 'llm-translate-badge';
+            statusBadge.setAttribute('role', 'status');
+            statusBadge.setAttribute('translate', 'no');
             document.body.appendChild(statusBadge);
         }
 
@@ -679,7 +681,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         const remaining = [...state.previewTexts.keys()].filter(node =>
             node.isConnected && node.textContent === state.appliedTexts.get(node)).length;
         if (remaining) {
-            showStatusBadge(`⚠️ Google仮訳 ${remaining}件（LLM未完了）`, 'error', 'preview');
+            showStatusBadge(`Google仮訳 ${remaining}件（LLM未完了）`, 'error', 'preview');
             scheduleStatusBadgeHide(4000);
         } else {
             hideStatusBadge();
@@ -1146,6 +1148,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         state.operationId = start.operationId || globalThis.crypto?.randomUUID?.() || `${Date.now()}-${generation}`;
         state.translationRevision = start.translationRevision;
         state.permanentError = false;
+        state.progress = null;
         state.contextOutline = '';
         state.outlineNodes = [];
         state.sourcePageUrl = location.href;
@@ -1171,7 +1174,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         state.isTranslating = true;
         state.isCancelled = false;
 
-        showStatusBadge('🔄 翻訳中...', 'translating');
+        showStatusBadge('翻訳中…', 'translating');
 
         const startTime = performance.now();
         let collectElapsed = 0;
@@ -1247,7 +1250,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     streamedInBatch++;
                     processed++;
                     const percent = Math.min(99, Math.round((processed / total) * 100));
-                    showStatusBadge(`🔄 ${percent}%`, 'translating');
+                    showStatusBadge(`翻訳中 ${percent}%`, 'translating');
                     if (onProgress) onProgress(processed, total);
                 };
                 let response;
@@ -1289,10 +1292,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 processed += Math.max(0, batch.length - streamedInBatch);
                 const percent = Math.round((processed / total) * 100);
                 if (processed >= total) {
-                    showStatusBadge('🔄 仕上げ中...', 'translating');
+                    showStatusBadge('仕上げ中…', 'translating');
                     if (onProgress) onProgress(processed, total, 'finalizing');
                 } else {
-                    showStatusBadge(`🔄 ${percent}%`, 'translating');
+                    showStatusBadge(`翻訳中 ${percent}%`, 'translating');
                     if (onProgress) onProgress(processed, total);
                 }
                 return true;
@@ -1351,17 +1354,17 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     processed === 0
                         ? `全${failedBatchCount}バッチの翻訳に失敗しました`
                         : `一部の翻訳に失敗しました（${failedBatchCount}/${batches.length}バッチ）。成功したブロックのみ反映されています`;
-                showStatusBadge('⚠️ 一部失敗', 'error');
+                showStatusBadge('一部失敗', 'error');
                 scheduleStatusBadgeHide(4000);
                 throw new Error(translationError ? `${msg}。原因: ${translationError}` : msg);
             }
 
             state.isTranslated = true;
             if (!state.notebookTranslating) {
-                showStatusBadge(previewRemaining ? `⚠️ 仮訳 ${previewRemaining}件（LLM未完了）` : remaining ? `⚠️ 未反映 ${remaining}件` : '✅ 翻訳完了', remaining ? 'error' : 'done');
+                showStatusBadge(previewRemaining ? `仮訳 ${previewRemaining}件（LLM未完了）` : remaining ? `未反映 ${remaining}件` : '翻訳完了', remaining ? 'error' : 'done');
                 scheduleStatusBadgeHide(3000);
             } else {
-                showStatusBadge('🔄 ノートブックを翻訳中...', 'translating');
+                showStatusBadge('ノートブックを翻訳中…', 'translating');
             }
             const totalElapsed = performance.now() - startTime;
             contentLogger.info(
@@ -1379,7 +1382,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 ...(remaining && translationError ? { error: translationError } : {}) };
         } catch (error) {
             if (!isCurrentGeneration(generation)) return { outcome: 'cancelled' };
-            showStatusBadge('❌ エラー', 'error');
+            showStatusBadge('翻訳できませんでした', 'error');
             scheduleStatusBadgeHide(3000);
             contentLogger.error('翻訳エラー');
             throw error;
@@ -1823,7 +1826,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         const isInputMode = !!inputSel;
         const privateSelection = isInputMode || !!active?.isContentEditable ||
             !!selectedRange?.startContainer?.parentElement?.isContentEditable;
-        showStatusBadge('🔄 翻訳中...', 'translating');
+        showStatusBadge('翻訳中…', 'translating');
 
         const startTime = performance.now();
         let apiElapsed = 0;
@@ -1893,7 +1896,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
             const domElapsed = performance.now() - domStart;
             const totalElapsed = performance.now() - startTime;
-            showStatusBadge('✅ 翻訳完了', 'done');
+            showStatusBadge('翻訳完了', 'done');
             scheduleStatusBadgeHide(2000);
             contentLogger.info(
                 `選択テキスト翻訳完了${isInputMode ? '(入力欄)' : ''}: ${selectedText.length}文字 ` +
@@ -1902,7 +1905,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             );
         } catch (error) {
             if (state.generation !== generation) return;
-            showStatusBadge('❌ エラー', 'error');
+            showStatusBadge('翻訳できませんでした', 'error');
             scheduleStatusBadgeHide(3000);
             contentLogger.error('選択テキスト翻訳エラー');
         }
@@ -1969,6 +1972,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             sendResponse({ success: true, started: true });
 
             const localOperation = translatePage(message.targetLang, message.batchMaxChars, (current, total, phase) => {
+                state.progress = { current, total, phase: phase || null };
                 safeSendMessage({
                     type: 'TRANSLATION_PROGRESS',
                     current,
@@ -1993,7 +1997,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                     const o = result?.outcome;
                     if (o === 'completed') {
                         if (isKaggleNotebookPage) {
-                            showStatusBadge('✅ 翻訳完了', 'done');
+                            showStatusBadge('翻訳完了', 'done');
                             scheduleStatusBadgeHide(3000);
                         }
                         safeSendMessage({ type: 'TRANSLATION_COMPLETE' }).catch(() => { });
@@ -2009,7 +2013,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 .catch(error => {
                     if (state.generation !== generation) return;
                     state.automaticPageKey = null;
-                    showStatusBadge('❌ エラー', 'error');
+                    showStatusBadge('翻訳できませんでした', 'error');
                     safeSendMessage({
                         type: 'TRANSLATION_ERROR',
                         error: error.message
@@ -2033,14 +2037,15 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (message.type === 'GET_TRANSLATION_STATE') {
             pruneDetachedNodes();
             const canRestore = state.originalTexts.size > 0;
+            const progress = state.isTranslating ? state.progress : null;
             if (isKaggleNotebookPage) {
                 relayNotebookControl(message).then(frames => sendResponse({
                     isTranslating: state.isTranslating || state.notebookTranslating || !!frames?.isTranslating,
-                    operationId: state.operationId, isTranslated: canRestore || !!frames?.isTranslated
-                })).catch(() => sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, isTranslated: canRestore }));
+                    operationId: state.operationId, progress, isTranslated: canRestore || !!frames?.isTranslated
+                })).catch(() => sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, progress, isTranslated: canRestore }));
                 return true;
             }
-            sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, isTranslated: canRestore });
+            sendResponse({ isTranslating: state.isTranslating, operationId: state.operationId, progress, isTranslated: canRestore });
             return false;
         }
 
