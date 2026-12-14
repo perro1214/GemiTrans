@@ -1385,7 +1385,8 @@ async function scheduleAutomaticTranslation(tabId, url) {
         if (!current()) return;
         // The user may have switched providers or disabled automatic translation during the wait.
         const settings = await settingsStorage.get(['targetLang', 'autoTranslate', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
-        if (!settings.autoTranslate || !current() || !await getActiveProviderCredential() || !current()) return;
+        if (!settings.autoTranslate || !current()) return;
+        if (!await getActiveProviderCredential() || !current()) return;
         const documentId = translationDocuments.get(tabId)?.get(0);
         const reply = await chrome.tabs.sendMessage(tabId, {
             type: 'START_TRANSLATION', translationRevision: settings.translationRevision ?? null, automatic: true,
@@ -1395,7 +1396,7 @@ async function scheduleAutomaticTranslation(tabId, url) {
             contextAwareParallel: !!settings.contextAwareParallel,
             contextParallelism: normalizeContextParallelism(settings.contextParallelism)
         }, documentId ? {documentId} : {frameId: 0});
-        delivered = reply?.success !== false;
+        delivered = reply?.success === true;
         if (delivered) await logger.info('background', '自動翻訳開始');
     } catch (error) {
         if (current()) await logger.error('background', `自動翻訳開始エラー: ${error.message}`);

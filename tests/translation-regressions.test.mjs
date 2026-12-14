@@ -494,7 +494,7 @@ function automaticHarness() {
       runtime: { onInstalled: event(), onMessage: on('message'), sendMessage: async () => {} },
       webNavigation: { onHistoryStateUpdated: on('history'), onReferenceFragmentUpdated: on('fragment'),
         onCommitted: on('committed'), onCompleted: on('completed') },
-      tabs: { onUpdated: on('updated'), get: async () => ({ url }), sendMessage: async (_id, msg) => sent.push(msg) }
+      tabs: { onUpdated: on('updated'), get: async () => ({ url }), sendMessage: async (_id, msg) => { sent.push(msg); return {success:true}; } }
     }
   };
   vm.runInNewContext(read('background/background.js').replace(/^import .*;\n/gm,'')+
@@ -588,6 +588,68 @@ test('rapid text replacements translate the stable final value without another D
   assert.deepEqual(translationRequests(h).flatMap(m => [...m.texts]), ['Finished article']);
   assert.equal(node.textContent, '訳文');
 });
+test('same URL reload re-arms the new document while normal page anchors do not restart it', async () => {
+  const h = automaticHarness(), url = 'https://example.com/guide';
+  h.visit(url, 'committed');
+  h.visit(url, 'completed');
+  await h.tick();
+  h.visit(url + '#chapter', 'fragment');
+  await h.tick();
+  assert.equal(h.starts().length, 1);
+  h.visit(url, 'committed');
+  h.visit(url, 'completed');
+  await h.tick();
+  assert.equal(h.starts().length, 2);
+  assert.notEqual(h.starts()[0].operationId, h.starts()[1].operationId);
+});
+test('automatic empty pages continue to watch without issuing requests until the article arrives', async () => {
+  const h = contentHarness();
+  await h.translatePage('日本語', 3000, null, {automatic:true});
+  for (const [id, fn] of [...h.timers]) { h.timers.delete(id); fn(); }
+  assert.equal(h.messages.some(m => m.type === 'TRANSLATION_WAIT_EXPIRED'), false);
+  assert.equal(translationRequests(h).length, 0);
+  const node = h.node('Late arrival');
+  h.observers.at(-1).callback([{type:'childList',addedNodes:[node]}]);
+  await h.flushPendingMutations('日本語',3000);
+  assert.equal(node.textContent, '訳文');
+});
+test('changing a Japanese placeholder to a short English view rechecks the source language', async () => {
+  const h = contentHarness(), node = h.node('読み込み中です');
+  h.document.body.innerText = node.textContent;
+  assert.equal((await h.translatePage('日本語')).reason,'ja-page');
+  node.textContent = h.document.body.innerText = 'New article';
+  h.observers.at(-1).callback([{type:'characterData',target:node}]);
+  await h.flushPendingMutations('日本語',3000);
+  assert.equal(node.textContent, '訳文');
+});
+for (const stop of ['restoreOriginal','cancelTranslation']) {
+  test(`${stop} clears pending translation of frequently updated nodes`, async () => {
+    const h = contentHarness(), node = h.node('Loading');
+    h.startMutationObserver('日本語', 3000);
+    for (const value of ['Starting text', 'Interim text', 'Final text']) {
+      node.textContent = value;
+      h.observers.at(-1).callback([{type:'characterData',target:node}]);
+    }
+    h[stop]();
+    assert.equal(h.timers.size, 0);
+    assert.equal(translationRequests(h).length, 0);
+  });
+}
+for (const [hash, changed] of [['#section', false], ['#/next', true], ['?page=2', true]]) {
+  test(`a delayed reply checks ${hash} even before receiving the navigation message`, async () => {
+    const h = contentHarness({href:'https://test.example/'}), gate = deferred();
+    const node = h.node('Article title');
+    h.setSend(() => gate.promise);
+    const task = h.translatePage('日本語');
+    await tickPreview();
+    assert.equal(translationRequests(h).length,1);
+    h.location.href += hash;
+    gate.resolve({success:true,translatedTexts:['前の訳']});
+    const result = await task;
+    assert.equal(node.textContent, changed ? 'Article title' : '前の訳');
+    assert.equal(result.outcome, changed ? 'cancelled' : 'completed');
+  });
+}
 test('hydration introducing more than four batches is fully recovered',async()=>{
  const h=contentHarness(),old=h.node('Old description');let first=true;
  h.setSend(async msg=>{if(first){first=false;old.isConnected=false;for(let i=0;i<7;i++)h.node('New paragraph '+i+' English words '.repeat(150));}

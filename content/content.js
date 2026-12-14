@@ -35,7 +35,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 message = { ...message, operationId: state.operationId };
             }
             if (message.type === 'TRANSLATE') {
-                message = { ...message, sourcePageUrl: state.sourcePageUrl || location.href };
+                message = { ...message, sourcePageUrl: message.sourcePageUrl || state.sourcePageUrl || location.href };
             }
             if (isNotebookDocument && message.type === 'TRANSLATE') {
                 message = { ...message, host: notebookHost };
@@ -102,7 +102,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     }
 
     function isCurrentGeneration(generation) {
-        return state.generation === generation && !state.isCancelled;
+        // The page URL can change before the worker's navigation message arrives.
+        return state.generation === generation && !state.isCancelled &&
+            (!state.sourcePageUrl || state.sourcePageUrl === location.href ||
+             pageKeyOf(state.sourcePageUrl) === pageKeyOf(location.href));
     }
 
     // サイト側で変更されたノードの古い復元情報を破棄する。
@@ -660,6 +663,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     function showStatusBadge(text, type = 'translating', source = null) {
         statusBadgeRevision++;
         statusBadgeSource = source;
+        if (!document.body) return;
         if (!statusBadge?.isConnected) {
             statusBadge = document.createElement('div');
             statusBadge.id = 'llm-translate-badge';
@@ -1846,7 +1850,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
      * 選択テキストを翻訳する（通常DOM選択 / input・textarea 内選択の両方に対応）
      */
     async function translateSelection(targetLang, translationRevision) {
-        state.sourcePageUrl = location.href;
+        const sourcePageUrl = location.href;
         let active = document.activeElement;
         while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
         if (active?.type === 'password') return;
@@ -1881,7 +1885,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             const response = await safeSendMessage({
                 type: 'TRANSLATE',
                 texts: [selectedText],
-                roles: ['selection'], privateSelection, translationRevision,
+                roles: ['selection'], privateSelection, translationRevision, sourcePageUrl,
                 pageContext: privateSelection ? null : getPageContext(),
                 targetLang,
                 host: location.hostname
@@ -1892,7 +1896,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 throw new Error(response.error);
             }
 
-            if (state.generation !== generation) return;
+            if (state.generation !== generation || pageKeyOf(sourcePageUrl) !== pageKeyOf(location.href)) return;
             const raw = inputSel ? inputSel.value.slice(inputSel.start, inputSel.end) : rangeText;
             const result = response.translatedTexts[0];
             const translated = result && raw.replace(selectedText, () => result);
@@ -1949,7 +1953,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 `(API ${apiElapsed.toFixed(0)}ms, DOM更新 ${domElapsed.toFixed(0)}ms)`
             );
         } catch (error) {
-            if (state.generation !== generation) return;
+            if (state.generation !== generation || pageKeyOf(sourcePageUrl) !== pageKeyOf(location.href)) return;
             showStatusBadge('翻訳できませんでした', 'error');
             scheduleStatusBadgeHide(3000);
             contentLogger.error('選択テキスト翻訳エラー');
@@ -1974,7 +1978,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             const stale = message.pageKey && location.href && window.top === window &&
                 (message.pageKey !== pageKeyOf(location.href) ||
                  (!message.committed && message.pageKey === pageKeyOf(state.sourcePageUrl)));
-            if (!stale) cancelTranslation();
+            if (!stale && (state.operationId || statusBadge)) cancelTranslation();
             sendResponse({ success: true });
             return false;
         }
