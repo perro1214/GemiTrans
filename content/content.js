@@ -94,6 +94,13 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         cache.set(key, value);
     }
 
+    // Keep #/ and #! app routes, but ignore ordinary in-page anchors as the worker does.
+    function pageKeyOf(href) {
+        const hash = href?.indexOf('#') ?? -1;
+        if (hash < 0 || ['/', '!'].includes(href[hash + 1])) return href;
+        return href.slice(0, hash);
+    }
+
     function isCurrentGeneration(generation) {
         return state.generation === generation && !state.isCancelled;
     }
@@ -101,6 +108,12 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     // サイト側で変更されたノードの古い復元情報を破棄する。
     function pruneDetachedNodes() {
         if (state.outlineNodes) state.outlineNodes = state.outlineNodes.filter(x => x.node.isConnected);
+        for (const [node, timer] of settlingNodes) {
+            if (!node.isConnected) {
+                clearTimeout(timer);
+                settlingNodes.delete(node);
+            }
+        }
         for (const node of pendingMutationNodes.keys()) {
             if (!node.isConnected) pendingMutationNodes.delete(node);
         }
@@ -227,6 +240,12 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
     // MutationObserver 関連（動的コンテンツ監視）
     let mutationObserver = null;
+    let scheduleMutationFlush = null;
+    const mutationOptions = {
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'open', 'aria-expanded',
+            'data-state', 'translate', 'contenteditable', 'aria-live', 'role']
+    };
     let initialWaitTimer = null;
     let mutationDebounceTimer = null;
     let mutationFirstPendingAt = 0; // 連続ミューテーション発生時の debounce 上限計算用
@@ -274,7 +293,8 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
     // 高頻度で更新される要素を追跡するためのカウンタ
     // Text node -> { count, firstSeen, text }
-    const volatileNodeTracker = new WeakMap();
+    let volatileNodeTracker = new WeakMap();
+    const settlingNodes = new Map();
     const VOLATILE_WINDOW_MS = 3000;   // この期間内に
     const VOLATILE_THRESHOLD = 3;       // この回数以上変化したら揮発性と判定
 
@@ -563,7 +583,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     let tooltipEl = null;
 
     function getTooltip() {
-        if (!tooltipEl) {
+        if (!tooltipEl?.isConnected) {
             tooltipEl = document.createElement('div');
             tooltipEl.id = 'llm-translate-tooltip';
             document.body.appendChild(tooltipEl);
@@ -640,7 +660,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
     function showStatusBadge(text, type = 'translating', source = null) {
         statusBadgeRevision++;
         statusBadgeSource = source;
-        if (!statusBadge) {
+        if (!statusBadge?.isConnected) {
             statusBadge = document.createElement('div');
             statusBadge.id = 'llm-translate-badge';
             statusBadge.setAttribute('role', 'status');
@@ -1210,7 +1230,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             if (total === 0) {
                 hideStatusBadge();
                 startMutationObserver(targetLang, batchMaxChars);
-                // Bound monitoring on empty shells. A later start can retry after expiry.
+                // A long-lived SPA can stay empty until the first user interaction.
+                // Automatic mode waits for DOM events without polling or API calls.
+                if (start.automatic) return { outcome: 'skipped', reason: 'empty' };
+                // A one-off manual start on an empty page still expires.
                 initialWaitTimer = setTimeout(() => {
                     if (!isCurrentGeneration(generation) || state.originalTexts.size || pendingMutationNodes.size) return;
                     stopMutationObserver();
@@ -1464,36 +1487,30 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (!needsTargetTranslation({ node, text: node.textContent.trim(), role: getRoleForNode(node) })) return false;
 
         // 同じテキストの再走査や兄弟項目の追加は更新回数に含めない。
-        const parent = node.parentElement;
-        if (parent) {
-            const now = Date.now();
-            const entry = volatileNodeTracker.get(node);
-            const text = node.textContent;
-            if (entry) {
-                if (entry.text === text) {
-                    if (now - entry.firstSeen >= VOLATILE_WINDOW_MS) {
-                        entry.firstSeen = now;
-                        entry.count = 1;
-                    }
-                    return entry.count < VOLATILE_THRESHOLD;
-                }
-                entry.text = text;
-                if (now - entry.firstSeen < VOLATILE_WINDOW_MS) {
-                    entry.count++;
-                    if (entry.count >= VOLATILE_THRESHOLD) {
-                        return false; // 揮発性ノードとして除外
-                    }
-                } else {
-                    // ウィンドウをリセット
-                    entry.firstSeen = now;
-                    entry.count = 1;
-                }
-            } else {
-                volatileNodeTracker.set(node, { firstSeen: now, count: 1, text });
-            }
-        }
+        const now = Date.now();
+        const entry = volatileNodeTracker.get(node);
+        const text = node.textContent;
+        if (entry?.text === text) return !settlingNodes.has(node);
+        const continuing = entry && (settlingNodes.has(node) || now - entry.firstSeen < VOLATILE_WINDOW_MS);
+        const count = continuing ? entry.count + 1 : 1;
+        volatileNodeTracker.set(node, { firstSeen: continuing ? entry.firstSeen : now, count, text });
+        if (count < VOLATILE_THRESHOLD) return true;
 
-        return true;
+        // Only retry the final value of a rapidly changing text node. Collecting
+        // it again checks eligibility, including edits and visibility changes.
+        pendingMutationNodes.delete(node);
+        clearTimeout(settlingNodes.get(node));
+        const generation = state.generation;
+        const timer = setTimeout(() => {
+            if (settlingNodes.get(node) !== timer) return;
+            settlingNodes.delete(node);
+            volatileNodeTracker.delete(node);
+            if (!isCurrentGeneration(generation) || !node.isConnected || node.textContent !== text) return;
+            collectFromAddedNode(node);
+            if (pendingMutationNodes.size) scheduleMutationFlush();
+        }, 1000);
+        settlingNodes.set(node, timer);
+        return false;
     }
 
     /**
@@ -1559,7 +1576,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         if (!mutationObserver || !root) return;
         if (root.shadowRoot && !observedShadowRoots.has(root.shadowRoot)) {
             observedShadowRoots.add(root.shadowRoot);
-            mutationObserver.observe(root.shadowRoot, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'open', 'aria-expanded', 'data-state'] });
+            mutationObserver.observe(root.shadowRoot, mutationOptions);
             observeOpenShadowRootsUnder(root.shadowRoot);
         }
         const elWalker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
@@ -1568,7 +1585,7 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             const sr = el.shadowRoot;
             if (sr && !observedShadowRoots.has(sr)) {
                 observedShadowRoots.add(sr);
-                mutationObserver.observe(sr, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'open', 'aria-expanded', 'data-state'] });
+                mutationObserver.observe(sr, mutationOptions);
                 observeOpenShadowRootsUnder(sr);
             }
         }
@@ -1675,12 +1692,46 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         observedShadowRoots = new WeakSet();
         const generation = state.generation;
 
+        scheduleMutationFlush = () => {
+            // 連続する DOM 変更をデバウンスでまとめるが、高頻度再レンダーでも
+            // MUTATION_DEBOUNCE_MAX_MS 以内に必ず flush されるよう上限を設ける。
+            const now = Date.now();
+            if (!mutationFirstPendingAt) mutationFirstPendingAt = now;
+            const elapsed = now - mutationFirstPendingAt;
+            const remainingCap = Math.max(0, MUTATION_DEBOUNCE_MAX_MS - elapsed);
+            const delay = Math.min(MUTATION_DEBOUNCE_MS, remainingCap);
+
+            clearTimeout(mutationDebounceTimer);
+            mutationDebounceTimer = setTimeout(() => {
+                mutationDebounceTimer = null;
+                mutationFirstPendingAt = 0;
+                flushPendingMutations(targetLang, batchMaxChars).catch(() => { });
+            }, delay);
+        };
+
+        let body, root;
         mutationObserver = new MutationObserver((mutations) => {
             if (!isCurrentGeneration(generation)) return;
             let hasNewNodes = false;
-
-            if (mutations.some(m => m.removedNodes?.length)) pruneDetachedNodes();
+            if (body !== document.body || root !== document.documentElement) {
+                mutationObserver.disconnect();
+                observedShadowRoots = new WeakSet();
+                pruneDetachedNodes();
+                observePage();
+                if (!body) return;
+                state.sourcePageLanguage = detectPageLanguage();
+                mutations = [{ type: 'childList', addedNodes: [body] }];
+            } else {
+                if (mutations.some(m => m.removedNodes?.length)) pruneDetachedNodes();
+                // A Japanese loading screen can turn into a foreign article.
+                // Do not infer language from text that we translated ourselves.
+                if (state.sourcePageLanguage === 'ja' && !state.originalTexts.size &&
+                    mutations.some(m => m.removedNodes?.length || m.type === 'characterData')) {
+                    state.sourcePageLanguage = detectPageLanguage();
+                }
+            }
             for (const mutation of mutations) {
+                if (mutation.target === root || mutation.target === document) continue;
                 if (mutation.type === 'attributes') {
                     collectFromAddedNode(mutation.target);
                     if (pendingMutationNodes.size > 0) hasNewNodes = true;
@@ -1725,30 +1776,20 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
                 }
             }
 
-            // 連続する DOM 変更をデバウンスでまとめるが、高頻度再レンダーでも
-            // MUTATION_DEBOUNCE_MAX_MS 以内に必ず flush されるよう上限を設ける。
-            const now = Date.now();
-            if (!mutationFirstPendingAt) mutationFirstPendingAt = now;
-            const elapsed = now - mutationFirstPendingAt;
-            const remainingCap = Math.max(0, MUTATION_DEBOUNCE_MAX_MS - elapsed);
-            const delay = Math.min(MUTATION_DEBOUNCE_MS, remainingCap);
-
-            clearTimeout(mutationDebounceTimer);
-            mutationDebounceTimer = setTimeout(() => {
-                mutationDebounceTimer = null;
-                mutationFirstPendingAt = 0;
-                flushPendingMutations(targetLang, batchMaxChars).catch(() => { });
-            }, delay);
+            scheduleMutationFlush();
         });
 
-        mutationObserver.observe(document.body, {
-            childList: true,
-            characterData: true,
-            attributes: true,
-            attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'open', 'aria-expanded', 'data-state'],
-            subtree: true
-        });
-        observeOpenShadowRootsUnder(document.body);
+        // Observe only structural changes above the body so that replacing the
+        // whole body (or html element) does not detach the translation observer.
+        function observePage() {
+            body = document.body;
+            root = document.documentElement;
+            if (body) mutationObserver.observe(body, mutationOptions);
+            if (root) mutationObserver.observe(root, { childList: true });
+            mutationObserver.observe(document, { childList: true });
+            observeOpenShadowRootsUnder(body);
+        }
+        observePage();
 
         contentLogger.info('MutationObserver 起動: 動的コンテンツ監視開始（Shadow DOM 含む）');
     }
@@ -1768,6 +1809,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
         mutationDebounceTimer = null;
         mutationFirstPendingAt = 0;
         pendingMutationNodes.clear();
+        scheduleMutationFlush = null;
+        for (const timer of settlingNodes.values()) clearTimeout(timer);
+        settlingNodes.clear();
+        volatileNodeTracker = new WeakMap();
         observedShadowRoots = new WeakSet();
     }
 
@@ -1926,8 +1971,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
             return false;
         }
         if (message.type === 'TRANSLATION_PAGE_CHANGED') {
-            cancelTranslation();
-            state.automaticPageKey = null;
+            const stale = message.pageKey && location.href && window.top === window &&
+                (message.pageKey !== pageKeyOf(location.href) ||
+                 (!message.committed && message.pageKey === pageKeyOf(state.sourcePageUrl)));
+            if (!stale) cancelTranslation();
             sendResponse({ success: true });
             return false;
         }
@@ -1954,6 +2001,10 @@ if (window.__LLM_TRANSLATOR_LOADED__) {
 
         if (message.type === 'START_TRANSLATION') {
             if (message.automatic && message.pageKey) {
+                if (location.href && pageKeyOf(location.href) !== message.pageKey) {
+                    sendResponse({ success: false, stale: true });
+                    return false;
+                }
                 if (state.automaticPageKey === message.pageKey) {
                     sendResponse({ success: true, alreadyStarted: true });
                     return false;

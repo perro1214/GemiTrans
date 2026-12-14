@@ -106,3 +106,12 @@ test('local PLaMo uses the shared network limit and preserves result order', asy
         assert.equal(peak, limit);
     }
 });
+
+test('an old route batch cannot replace the active page operation', () => {
+  const h = harness(async () => {});
+  const sender = {tab:{id:1,url:'https://example.com/b'},frameId:0,documentId:'doc'};
+  const live = h.translationConsumer(sender,{operationId:'new',sourcePageUrl:sender.tab.url});
+  const late = h.translationConsumer(sender,{operationId:'old',sourcePageUrl:'https://example.com/a'});
+  assert.equal(late(),false);
+  assert.equal(live(),true);
+});

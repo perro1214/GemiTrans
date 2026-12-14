@@ -787,7 +787,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'TRANSLATION_CANCELLED',
         'TRANSLATION_ERROR'
     ]);
-    if (sender.tab && !sender.frameId && message.type === 'TRANSLATION_WAIT_EXPIRED') {
+    // A route change cancels A asynchronously, often *after* B is already scheduled.
+    // Only the operation that owns the reservation can release it for another attempt.
+    if (sender.tab && !sender.frameId && message.operationId &&
+        ['TRANSLATION_WAIT_EXPIRED', 'TRANSLATION_ERROR', 'TRANSLATION_CANCELLED'].includes(message.type) &&
+        automaticStarts.get(sender.tab.id)?.operationId === message.operationId) {
         automaticStarts.delete(sender.tab.id);
     }
     if (sender.tab && ['TRANSLATION_CANCELLED', 'RETIRE_TRANSLATION'].includes(message.type)) {
@@ -798,7 +802,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         drainTranslationNetwork();
     }
     if (forwardToExtensionPages.has(message.type) && sender.tab && !sender.frameId) {
-        if (['TRANSLATION_ERROR', 'TRANSLATION_CANCELLED'].includes(message.type)) automaticStarts.delete(sender.tab.id);
         chrome.runtime.sendMessage({ ...message, tabId: sender.tab.id, documentId: sender.documentId }).catch(() => { });
         return false;
     }
@@ -833,7 +836,7 @@ function retireTranslationRoute(tabId, url, force = false) {
     forgetOperations(tabId);
     translationRoutes.set(tabId, { key, priority: ++routeSequence });
     drainTranslationNetwork();
-    chrome.tabs.sendMessage(tabId, { type: 'TRANSLATION_PAGE_CHANGED', pageKey: key }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { type: 'TRANSLATION_PAGE_CHANGED', pageKey: key, committed: force }).catch(() => {});
 }
 function translationConsumer(sender, message) {
     const tabId = sender.tab?.id;
@@ -847,6 +850,14 @@ function translationConsumer(sender, message) {
     const documents = translationDocuments.get(tabId);
     const documentId = sender.documentId;
     const frameId = sender.frameId || 0;
+    // Check identity before touching the current operation. A delayed batch from
+    // the previous page can still arrive in the same tab, frame and document.
+    const stale = () => Object.assign(() => false, { priority: route.priority, block() {} });
+    if (documentId && documents?.has(frameId) && documents.get(frameId) !== documentId) return stale();
+    if (frameId === 0 && message.sourcePageUrl) {
+        try { if (translationPageKey(message.sourcePageUrl) !== route.key) return stale(); }
+        catch { return stale(); }
+    }
     // Explicit selections have their own lifecycle and must not supersede page work.
     const selection = message.roles?.[0] === 'selection';
     const key = operationKey(sender);
@@ -857,14 +868,10 @@ function translationConsumer(sender, message) {
         operations.set(key, operation);
     }
     const live = () => selection || (!operation.cancelled && operations.get(key) === operation);
-    let matches = true;
-    if (sender.frameId === 0 && message.sourcePageUrl) {
-        try { matches = translationPageKey(message.sourcePageUrl) === route.key; } catch { matches = false; }
-    }
     const block = status => {
         if (!selection && operation.id) operation.authFailure = status;
     };
-    return Object.assign(() => matches && live() && (selection || !operation.authFailure) && translationRoutes.get(tabId) === route &&
+    return Object.assign(() => live() && (selection || !operation.authFailure) && translationRoutes.get(tabId) === route &&
         (!documentId || !documents?.has(frameId) || documents.get(frameId) === documentId), { priority: route.priority, block });
 }
 function staleTranslationError() {
@@ -1362,33 +1369,38 @@ async function scheduleAutomaticTranslation(tabId, url) {
     let pageKey;
     try { pageKey = translationPageKey(url); } catch { return; }
     if (!pageKey || automaticStarts.get(tabId)?.pageKey === pageKey) return;
-    const request = { pageKey };
+    const request = { pageKey, operationId: crypto.randomUUID() };
     automaticStarts.set(tabId, request);
+    const current = () => automaticStarts.get(tabId) === request;
+    let delivered = false;
     try {
-        const settings = await settingsStorage.get(['targetLang', 'autoTranslate', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
-        if (!settings.autoTranslate || !await getActiveProviderCredential()) {
-            if (automaticStarts.get(tabId) === request) automaticStarts.delete(tabId);
-            return;
-        }
-        // 自動翻訳の 800ms 待機と並行してオンデマンドローカルモデルを事前ロードする
+        if (!(await settingsStorage.get(['autoTranslate'])).autoTranslate || !current()) return;
+        if (!await getActiveProviderCredential() || !current()) return;
         triggerLocalModelPrewarm();
         await new Promise(resolve => setTimeout(resolve, 800));
-        if (automaticStarts.get(tabId) !== request) return;
+        if (!current()) return;
         const tab = await chrome.tabs.get(tabId);
-        if (translationPageKey(tab.url) !== pageKey) return;
+        if (!current() || translationPageKey(tab.url) !== pageKey) return;
         await ensureContentScript(tabId);
-        if (automaticStarts.get(tabId) !== request) return;
-        await logger.info('background', '自動翻訳開始');
-        await chrome.tabs.sendMessage(tabId, {
-            type: 'START_TRANSLATION', translationRevision: settings.translationRevision ?? null, automatic: true, pageKey,
+        if (!current()) return;
+        // The user may have switched providers or disabled automatic translation during the wait.
+        const settings = await settingsStorage.get(['targetLang', 'autoTranslate', 'batchMaxChars', 'contextAwareParallel', 'contextParallelism', 'translationRevision']);
+        if (!settings.autoTranslate || !current() || !await getActiveProviderCredential() || !current()) return;
+        const documentId = translationDocuments.get(tabId)?.get(0);
+        const reply = await chrome.tabs.sendMessage(tabId, {
+            type: 'START_TRANSLATION', translationRevision: settings.translationRevision ?? null, automatic: true,
+            pageKey, operationId: request.operationId,
             targetLang: settings.targetLang || '日本語',
             batchMaxChars: resolveBatchMaxChars(settings.batchMaxChars),
             contextAwareParallel: !!settings.contextAwareParallel,
             contextParallelism: normalizeContextParallelism(settings.contextParallelism)
-        }, { frameId: 0 });
+        }, documentId ? {documentId} : {frameId: 0});
+        delivered = reply?.success !== false;
+        if (delivered) await logger.info('background', '自動翻訳開始');
     } catch (error) {
-        if (automaticStarts.get(tabId) === request) automaticStarts.delete(tabId);
-        await logger.error('background', `自動翻訳開始エラー: ${error.message}`);
+        if (current()) await logger.error('background', `自動翻訳開始エラー: ${error.message}`);
+    } finally {
+        if (!delivered && current()) automaticStarts.delete(tabId);
     }
 }
 chrome.webNavigation.onCommitted?.addListener(details => {
@@ -1409,12 +1421,18 @@ chrome.tabs.onRemoved?.addListener(tabId => {
     translationDocuments.delete(tabId);
     drainTranslationNetwork();
 });
-chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
-    if (details.frameId === 0) {
-        retireTranslationRoute(details.tabId, details.url);
-        return scheduleAutomaticTranslation(details.tabId, details.url);
-    }
-});
+function handlePageUpdate({ tabId, frameId, documentId, url }) {
+    if (frameId !== 0 || !url) return;
+    const activeDocument = translationDocuments.get(tabId)?.get(0);
+    if (documentId && activeDocument && documentId !== activeDocument) return;
+    retireTranslationRoute(tabId, url);
+    return scheduleAutomaticTranslation(tabId, url);
+}
+chrome.webNavigation.onHistoryStateUpdated.addListener(handlePageUpdate);
+chrome.webNavigation.onReferenceFragmentUpdated?.addListener(handlePageUpdate);
+chrome.webNavigation.onCompleted?.addListener(handlePageUpdate);
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status === 'complete' && tab.url) return scheduleAutomaticTranslation(tabId, tab.url);
+    if (changeInfo.status === 'complete' || (changeInfo.url && tab.status === 'complete')) {
+        return handlePageUpdate({ tabId, frameId: 0, url: changeInfo.url || tab.url });
+    }
 });

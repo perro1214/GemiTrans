@@ -38,7 +38,7 @@ function contentHarness(options = {}) {
       const found = type === 4 ? nodes.filter(n => n.isConnected && underRoot(n) && (!filter || filter.acceptNode(n) === 1)) : [];
       let i = 0; return { nextNode: () => found[i++] || null };
     } };
-  const sandbox = { document, window: { getSelection: () => selection }, location: { hostname: options.hostname || 'test.example', pathname: options.pathname || '/' }, performance,
+  const sandbox = { document, window: { getSelection: () => selection }, location: { href: options.href, hostname: options.hostname || 'test.example', pathname: options.pathname || '/' }, performance,
     CSS: { highlights }, Highlight: class extends Set {}, getComputedStyle: el => el.computedStyle || {},
     chrome: { storage: { local: { get: async () => options.displaySettings || {} }, onChanged: { addListener: fn => { storageListener = fn; } } }, runtime: { onMessage: { addListener: fn => { listener = fn; } }, sendMessage: async msg => { messages.push(msg); return msg.type === 'TRANSLATE' ? send(msg) : msg.type === 'NOTEBOOK_CONTROL' ? control(msg) : { success: true }; } } },
     Node: { TEXT_NODE: 3, ELEMENT_NODE: 1, DOCUMENT_FRAGMENT_NODE: 11 }, NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
@@ -47,7 +47,7 @@ function contentHarness(options = {}) {
   sandbox.window.top = options.subframe ? {} : sandbox.window;
   const expose = 'globalThis.api = {displaySettings, showTooltip, hideTooltip, forgetChangedTranslation, isTranslatableTextNode, state, contentCacheKey, planTranslationBatches, contextForBatch, applyTranslationToNode, restoreOriginal, cancelTranslation, translateSelection, translatePage, reconcileDomWithCache, startMutationObserver, flushPendingMutations, pendingMutationNodes, applyCachedTranslations};';
   vm.runInNewContext(read('content/content.js').replace('} // end of multi-injection guard', expose + '\n}'), sandbox);
-  return { ...sandbox.api, document, observers, messages, timers, highlights,
+  return { ...sandbox.api, document, location: sandbox.location, observers, messages, timers, highlights,
     displayChange(changes, area = 'local') { storageListener(changes, area); },
     hover(target) { documentListeners.get('mouseover')({target, clientX: 50, clientY: 50}); },
     setSend: fn => { send = fn; }, setControl: fn => { control = fn; },
@@ -484,13 +484,33 @@ test('notebook sessions retain the selected concurrency and normalize invalid in
 });
 
 function automaticHarness() {
-  const timers=[],sent=[];let url='https://openrouter.ai/google/gemini-3.7-flash';
-  const s={URL, logger:log,setTimeout:fn=>timers.push(fn),clearTimeout,
-    chrome:{storage:{local:{get:async()=>({autoTranslate:true})},onChanged:event()},runtime:{onInstalled:event(),onMessage:event()},
-      webNavigation:{onHistoryStateUpdated:event()},tabs:{onUpdated:event(),get:async()=>({url}),sendMessage:async(_id,msg)=>sent.push(msg)}}};
+  const timers = [], sent = [], listeners = {};
+  let url = 'https://openrouter.ai/google/gemini-3.7-flash';
+  const settings = { autoTranslate: true };
+  const on = key => ({ addListener(fn) { listeners[key] = fn; } });
+  const s = { URL, crypto: { randomUUID }, logger: log, setTimeout: fn => timers.push(fn), clearTimeout,
+    chrome: {
+      storage: { local: { get: async () => ({ ...settings }) }, onChanged: event() },
+      runtime: { onInstalled: event(), onMessage: on('message'), sendMessage: async () => {} },
+      webNavigation: { onHistoryStateUpdated: on('history'), onReferenceFragmentUpdated: on('fragment'),
+        onCommitted: on('committed'), onCompleted: on('completed') },
+      tabs: { onUpdated: on('updated'), get: async () => ({ url }), sendMessage: async (_id, msg) => sent.push(msg) }
+    }
+  };
   vm.runInNewContext(read('background/background.js').replace(/^import .*;\n/gm,'')+
     '\nensureContentScript=async()=>{}; getActiveProviderCredential=async()=>"placeholder"; globalThis.api={scheduleAutomaticTranslation,translationPageKey};',s);
-  return {...s.api,sent,timers,setUrl:value=>{url=value;},async tick(){for(let i=0;i<10;i++){await Promise.resolve();while(timers.length)timers.shift()();}}};
+  return { ...s.api, sent, timers, settings, setUrl: value => { url = value; },
+    visit(value, event = 'history') {
+      url = value;
+      if (event === 'updated') return listeners.updated(1, {url}, {url, status: 'complete'});
+      return listeners[event]?.({ tabId: 1, frameId: 0, documentId: 'doc', url });
+    },
+    notify(type, operationId) {
+      listeners.message({type, operationId}, { tab: { id: 1, url }, frameId: 0, documentId: 'doc' }, noop);
+    },
+    starts: () => sent.filter(m => m.type === 'START_TRANSLATION'),
+    async tick() { for (let i=0; i<25; i++) { await Promise.resolve(); while (timers.length) timers.shift()(); } }
+  };
 }
 test('anchor/history/load events coalesce into one automatic start',async()=>{
  const h=automaticHarness(),base='https://openrouter.ai/google/gemini-3.7-flash';
@@ -503,6 +523,70 @@ test('actual model route supersedes a pending automatic start; hash-router paths
  const one=h.scheduleAutomaticTranslation(1,a);const two=h.scheduleAutomaticTranslation(1,b);h.setUrl(b);
  await h.tick();await Promise.all([one,two]);assert.equal(h.sent.length,1);assert.equal(h.sent[0].pageKey,b);
  assert.notEqual(h.translationPageKey('https://example.com/#/one'),h.translationPageKey('https://example.com/#/two'));
+});
+for (const type of ['TRANSLATION_CANCELLED', 'TRANSLATION_ERROR', 'TRANSLATION_WAIT_EXPIRED']) {
+  test(`late ${type} for page A cannot remove page B's automatic start`, async () => {
+    const h = automaticHarness();
+    h.visit('https://example.com/a');
+    await h.tick();
+    const first = h.starts()[0];
+    h.visit('https://example.com/b');
+    await Promise.resolve();
+    h.notify(type, first.operationId);
+    await h.tick();
+    assert.deepEqual(h.starts().map(m => m.pageKey), ['https://example.com/a', 'https://example.com/b']);
+  });
+}
+test('hash routers, history and tab URL notifications start each route once, including back', async () => {
+  const h = automaticHarness();
+  const urls = ['https://example.com/#/one', 'https://example.com/#/two', 'https://example.com/#!/three'];
+  h.visit(urls[0]); await h.tick();
+  h.visit(urls[1], 'fragment'); await h.tick();
+  h.visit(urls[2], 'updated'); await h.tick();
+  h.visit(urls[2], 'history'); await h.tick();
+  h.visit(urls[1], 'fragment'); await h.tick();
+  assert.deepEqual(h.starts().map(m => m.pageKey), [...urls, urls[1]]);
+});
+test('a mismatched URL at dispatch does not permanently consume the automatic start', async () => {
+  const h = automaticHarness(), url = 'https://example.com/retry';
+  h.visit(url); h.setUrl('https://example.com/different'); await h.tick();
+  assert.equal(h.starts().length, 0);
+  h.visit(url); await h.tick();
+  assert.equal(h.starts().length, 1);
+});
+test('turning off automatic translation during the delay prevents delivery', async () => {
+  const h = automaticHarness();
+  h.visit('https://example.com/a');
+  for (let i=0; i<15 && !h.timers.length; i++) await Promise.resolve();
+  h.settings.autoTranslate = false;
+  await h.tick();
+  h.visit('https://example.com/b', 'fragment'); await h.tick();
+  assert.equal(h.starts().length, 0);
+});
+test('late route messages cannot cancel a newer document state or start a stale route', async () => {
+  const url = 'https://test.example/b';
+  const h = contentHarness({href: url});
+  h.node('New article title');
+  await h.translatePage('日本語');
+  const gen = h.state.generation;
+  await h.receive({type:'TRANSLATION_PAGE_CHANGED',pageKey:'https://test.example/a'});
+  assert.equal(h.state.generation,gen);
+  await h.receive({type:'START_TRANSLATION',automatic:true,pageKey:'https://test.example/a',targetLang:'日本語'});
+  assert.equal(h.state.generation,gen);
+});
+test('rapid text replacements translate the stable final value without another DOM event', async () => {
+  const h = contentHarness(), node = h.node('Loading');
+  h.startMutationObserver('日本語', 3000);
+  for (const value of ['Initial text', 'Next text', 'More text', 'Finished article']) {
+    node.textContent = value;
+    h.observers.at(-1).callback([{type:'characterData',target:node}]);
+  }
+  for (let i=0; i<4; i++) {
+    for (const [id, fn] of [...h.timers]) { h.timers.delete(id); fn(); }
+    await tickPreview();
+  }
+  assert.deepEqual(translationRequests(h).flatMap(m => [...m.texts]), ['Finished article']);
+  assert.equal(node.textContent, '訳文');
 });
 test('hydration introducing more than four batches is fully recovered',async()=>{
  const h=contentHarness(),old=h.node('Old description');let first=true;
