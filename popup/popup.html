@@ -2,667 +2,507 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Page Translator</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GemiTrans</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="container">
-    <!-- ヘッダー -->
-    <header class="header">
-      <div class="logo">
-        <img src="../icons/icon48.png" alt="" class="logo-icon">
+  <header>
+    <div class="brand">
+      <img src="../icons/icon48.png" width="32" height="32" alt="">
+      <h1>GemiTrans</h1>
+      <span id="current-host" dir="auto"></span>
+    </div>
+    <nav role="tablist" aria-label="機能">
+      <button role="tab" id="tab-translate" aria-controls="translate-section" aria-selected="true">翻訳</button>
+      <button role="tab" id="tab-settings" aria-controls="settings-section" aria-selected="false" tabindex="-1">設定</button>
+      <button role="tab" id="tab-usage" aria-controls="usage-section" aria-selected="false" tabindex="-1">使用量・管理</button>
+    </nav>
+  </header>
+  <main>
+    <section role="tabpanel" id="translate-section" aria-labelledby="tab-translate">
+      <div class="language-pair">
         <div>
-          <h1 class="title">AI Translator</h1>
-          <p class="subtitle">ページを、いつもの言語で。</p>
+          <span class="label">翻訳元</span>
+          <span id="source-label" class="source">自動判定</span>
         </div>
-      </div>
-    </header>
-
-    <!-- 翻訳セクション -->
-    <section class="section" id="translate-section">
-
-      <button id="translate-btn" class="btn btn-primary" disabled>
-        <span class="btn-text">✨ ページを翻訳</span>
-      </button>
-
-      <button id="cancel-btn" class="btn btn-danger hidden">
-        <span class="btn-text">⏹ キャンセル</span>
-      </button>
-
-      <button id="restore-btn" class="btn btn-warning hidden">
-        <span class="btn-text">↩️ 原文に戻す</span>
-      </button>
-
-      <div class="field toggle-field">
-        <label class="toggle-label" for="auto-translate">
-          <span class="label-icon">⚡</span>
-          <span>ページを開いた時に自動翻訳</span>
-        </label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="auto-translate">
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <p class="warning-text">自動翻訳はページごとにAPIを利用します。料金・利用制限にご注意ください。</p>
-
-      <div class="field toggle-field">
-        <label class="toggle-label" for="translation-underline"><span>翻訳した箇所に下線を表示</span></label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="translation-underline" checked>
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <div class="field toggle-field">
-        <label class="toggle-label" for="original-tooltip"><span>マウスを重ねると原文を表示</span></label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="original-tooltip" checked>
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <p class="warning-text">表示設定はすぐに保存・反映されます。下線OFFでもサイト本来の下線は残ります。</p>
-
-      <!-- 進捗バー -->
-      <div id="progress-container" class="progress-container hidden">
-        <div class="progress-header">
-          <span id="progress-text" class="progress-text">翻訳中...</span>
-          <span id="progress-percent" class="progress-percent">0%</span>
-        </div>
-        <div class="progress-bar">
-          <div id="progress-fill" class="progress-fill"></div>
+        <span class="direction" aria-hidden="true">→</span>
+        <div>
+          <label class="label" for="target-lang">翻訳先</label>
+          <select id="target-lang" class="select">
+            <option value="日本語">日本語</option>
+            <option value="English">English</option>
+            <option value="中文">中文</option>
+            <option value="한국어">한국어</option>
+            <option value="Français">Français</option>
+            <option value="Deutsch">Deutsch</option>
+            <option value="Español">Español</option>
+            <option value="Português">Português</option>
+            <option value="Italiano">Italiano</option>
+            <option value="Русский">Русский</option>
+            <option value="Türkçe">Türkçe</option>
+            <option value="العربية">العربية</option>
+            <option value="ไทย">ไทย</option>
+            <option value="Tiếng Việt">Tiếng Việt</option>
+            <option value="Bahasa Melayu">Bahasa Melayu</option>
+            <option value="Bahasa Indonesia">Bahasa Indonesia</option>
+            <option value="Filipino">Filipino</option>
+            <option value="हिन्दी">हिन्दी</option>
+            <option value="繁體中文">繁體中文</option>
+            <option value="Polski">Polski</option>
+            <option value="Čeština">Čeština</option>
+            <option value="Nederlands">Nederlands</option>
+            <option value="Khmer">Khmer</option>
+            <option value="မြန်မာ">မြန်မာ</option>
+            <option value="فارسی">فارسی</option>
+            <option value="ગુજરાતી">ગુજરાતી</option>
+            <option value="اردو">اردو</option>
+            <option value="తెలుగు">తెలుగు</option>
+            <option value="मराठी">मराठी</option>
+            <option value="עברית">עברית</option>
+            <option value="বাংলা">বাংলা</option>
+            <option value="தமிழ்">தமிழ்</option>
+            <option value="Українська">Українська</option>
+            <option value="Tibetan">Tibetan</option>
+            <option value="Kazakh">Kazakh</option>
+            <option value="Mongolian">Mongolian</option>
+            <option value="Uyghur">Uyghur</option>
+            <option value="Cantonese">Cantonese</option>
+          </select>
         </div>
       </div>
 
-      <!-- ステータスメッセージ -->
-      <div id="status-message" role="status" aria-live="polite" class="status-message hidden"></div>
+      <div id="actions">
+        <button id="translate-btn" class="primary" disabled>
+          <span class="btn-text">このページを翻訳</span>
+          <kbd id="shortcut" hidden></kbd>
+        </button>
+        <button id="setup-btn" class="primary hidden">翻訳サービスを設定</button>
+        <button id="restore-btn" class="primary hidden"><span class="btn-text">原文に戻す</span></button>
+      </div>
+
+      <div id="progress-container" class="hidden">
+        <div class="line">
+          <span id="progress-text" role="status">翻訳中…</span>
+          <span id="progress-percent">0%</span>
+          <button id="cancel-btn" class="text-button hidden">キャンセル</button>
+        </div>
+        <div id="progress-bar" role="progressbar" aria-label="翻訳の進捗" aria-valuemin="0" aria-valuemax="100">
+          <div id="progress-fill"></div>
+        </div>
+      </div>
+      <div id="status-message" role="status" class="status-message hidden"></div>
+
+      <p id="setup-hint" class="hint-text hidden">APIキーまたはローカルAPIの接続先を用意してください。</p>
+      <button id="edit-service" aria-label="翻訳サービスとモデルを変更" aria-describedby="service-label model-label">
+        <span class="service-info">
+          <strong id="service-label">翻訳サービス</strong>
+          <span id="model-label" dir="auto">設定を読み込み中…</span>
+        </span>
+        <span class="edit-link">変更</span>
+      </button>
+      <p id="preview-note" class="hint-text hidden">仮翻訳のため原文を Google にも送信します。</p>
+
+      <div class="preferences">
+        <div class="toggle-field">
+          <label for="auto-translate">ページを開いたら自動翻訳<small>ページごとに API 料金が発生する場合があります。</small></label>
+          <input type="checkbox" id="auto-translate" role="switch">
+        </div>
+        <div class="toggle-field">
+          <label for="translation-underline">訳文に下線を引く</label>
+          <input type="checkbox" id="translation-underline" role="switch" checked>
+        </div>
+        <div class="toggle-field">
+          <label for="original-tooltip">マウスを重ねて原文を表示</label>
+          <input type="checkbox" id="original-tooltip" role="switch" checked>
+        </div>
+      </div>
     </section>
 
-    <!-- 設定セクション -->
-    <section class="section" id="settings-section">
-      <div class="field">
-        <label class="label" for="api-provider">
-          <span class="label-icon">🔌</span>
-          APIプロバイダー
-        </label>
-        <select id="api-provider" class="select">
-          <option value="gemini">Google Gemini</option>
-          <option value="openrouter">OpenRouter</option>
-          <option value="sambanova">SambaNova</option>
-          <option value="nvidia">NVIDIA API</option>
-          <option value="cerebras">Cerebras API</option>
-          <option value="plamo">PlaMo API</option>
-          <option value="opencodego">OpenCode Go</option>
-          <option value="lolipop">ロリポップ！AI Gateway</option>
-          <option value="lmstudio">ローカルAPI (llama.cpp / LM Studio / MLX)</option>
-        </select>
-      </div>
-
-      <!-- Gemini APIキー -->
-      <div class="field" id="gemini-key-field">
-        <label class="label" for="api-key">
-          <span class="label-icon">🔑</span>
-          Gemini API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="api-key"
-            class="input"
-            placeholder="Gemini API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-icon">👁</span>
-          </button>
+    <section role="tabpanel" id="settings-section" aria-labelledby="tab-settings" hidden>
+      <div id="connection-settings">
+        <div class="field">
+          <label class="label" for="api-provider">翻訳サービス</label>
+          <select id="api-provider" class="select">
+            <option value="gemini">Google Gemini</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="sambanova">SambaNova</option>
+            <option value="nvidia">NVIDIA API</option>
+            <option value="cerebras">Cerebras API</option>
+            <option value="plamo">PlaMo API</option>
+            <option value="opencodego">OpenCode Go</option>
+            <option value="lolipop">ロリポップ！AI Gateway</option>
+            <option value="lmstudio">ローカルAPI</option>
+          </select>
         </div>
-        <div id="key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- ローカルAPI エンドポイント -->
-      <div class="field hidden" id="lmstudio-endpoint-field">
-        <label class="label" for="lmstudio-endpoint">
-          <span class="label-icon">🖥️</span>
-          ローカルAPI エンドポイント
-        </label>
-        <div class="input-group">
-          <input
-            type="text"
-            id="lmstudio-endpoint"
-            class="input"
-            placeholder="http://localhost:1234"
-            autocomplete="off"
-            value="http://localhost:1234"
-          >
+        <div class="field" id="gemini-key-field">
+          <label class="label" for="api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="api-key"
+              class="input"
+              placeholder="Gemini API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-icon">表示</span></button>
+          </div>
+          <div id="key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="lmstudio-key-status" class="key-status hidden"></div>
-        <p class="hint-text">
-          llama.cpp / LM Studio / mlx-lm の OpenAI互換サーバーを指定できます。LAN 内のサーバーを使う場合は、一覧の更新または設定の保存時に該当ホストへの接続を許可してください。
-        </p>
-      </div>
 
-      <!-- OpenRouter APIキー -->
-      <div class="field hidden" id="openrouter-key-field">
-        <label class="label" for="openrouter-api-key">
-          <span class="label-icon">🔑</span>
-          OpenRouter API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="openrouter-api-key"
-            class="input"
-            placeholder="OpenRouter API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-openrouter-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-openrouter-icon">👁</span>
-          </button>
+        <div class="field hidden" id="lmstudio-endpoint-field">
+          <label class="label" for="lmstudio-endpoint">ローカルAPI エンドポイント</label>
+          <div class="input-group">
+            <input
+              type="text"
+              id="lmstudio-endpoint"
+              class="input"
+              placeholder="http://localhost:1234"
+              autocomplete="off"
+              value="http://localhost:1234"
+            >
+          </div>
+          <div id="lmstudio-key-status" role="status" class="key-status hidden"></div>
+          <p class="hint-text">
+            LAN 内の接続先は、一覧の更新か保存の際にアクセスを許可してください。
+          </p>
         </div>
-        <div id="openrouter-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- SambaNova APIキー -->
-      <div class="field hidden" id="sambanova-key-field">
-        <label class="label" for="sambanova-api-key">
-          <span class="label-icon">🔑</span>
-          SambaNova API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="sambanova-api-key"
-            class="input"
-            placeholder="SambaNova API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-sambanova-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-sambanova-icon">👁</span>
-          </button>
+        <div class="field hidden" id="openrouter-key-field">
+          <label class="label" for="openrouter-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="openrouter-api-key"
+              class="input"
+              placeholder="OpenRouter API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-openrouter-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-openrouter-icon">表示</span></button>
+          </div>
+          <div id="openrouter-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="sambanova-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- NVIDIA APIキー -->
-      <div class="field hidden" id="nvidia-key-field">
-        <label class="label" for="nvidia-api-key">
-          <span class="label-icon">🔑</span>
-          NVIDIA API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="nvidia-api-key"
-            class="input"
-            placeholder="NVIDIA API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-nvidia-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-nvidia-icon">👁</span>
-          </button>
+        <div class="field hidden" id="sambanova-key-field">
+          <label class="label" for="sambanova-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="sambanova-api-key"
+              class="input"
+              placeholder="SambaNova API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-sambanova-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-sambanova-icon">表示</span></button>
+          </div>
+          <div id="sambanova-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="nvidia-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- Cerebras APIキー -->
-      <div class="field hidden" id="cerebras-key-field">
-        <label class="label" for="cerebras-api-key">
-          <span class="label-icon">🔑</span>
-          Cerebras API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="cerebras-api-key"
-            class="input"
-            placeholder="Cerebras API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-cerebras-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-cerebras-icon">👁</span>
-          </button>
+        <div class="field hidden" id="nvidia-key-field">
+          <label class="label" for="nvidia-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="nvidia-api-key"
+              class="input"
+              placeholder="NVIDIA API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-nvidia-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-nvidia-icon">表示</span></button>
+          </div>
+          <div id="nvidia-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="cerebras-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- PlaMo APIキー -->
-      <div class="field hidden" id="plamo-key-field">
-        <label class="label" for="plamo-api-key">
-          <span class="label-icon">🔑</span>
-          PlaMo API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="plamo-api-key"
-            class="input"
-            placeholder="PlaMo API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-plamo-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-plamo-icon">👁</span>
-          </button>
+        <div class="field hidden" id="cerebras-key-field">
+          <label class="label" for="cerebras-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="cerebras-api-key"
+              class="input"
+              placeholder="Cerebras API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-cerebras-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-cerebras-icon">表示</span></button>
+          </div>
+          <div id="cerebras-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="plamo-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- OpenCode Go APIキー -->
-      <div class="field hidden" id="opencode-go-key-field">
-        <label class="label" for="opencode-go-api-key">
-          <span class="label-icon">🔑</span>
-          OpenCode Go API Key
-        </label>
-        <div class="input-group">
-          <input
-            type="password"
-            id="opencode-go-api-key"
-            class="input"
-            placeholder="OpenCode Go API キーを入力..."
-            autocomplete="off"
-          >
-          <button id="toggle-opencode-go-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-opencode-go-icon">👁</span>
-          </button>
+        <div class="field hidden" id="plamo-key-field">
+          <label class="label" for="plamo-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="plamo-api-key"
+              class="input"
+              placeholder="PlaMo API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-plamo-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-plamo-icon">表示</span></button>
+          </div>
+          <div id="plamo-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="opencode-go-key-status" class="key-status hidden"></div>
-        <p class="warning-text">⚠️ APIキーはブラウザのローカルストレージに平文で保存されます。共有端末ではご注意ください。</p>
-      </div>
 
-      <!-- ロリポップ！AI Gateway APIキー -->
-      <div class="field hidden" id="lolipop-key-field">
-        <label class="label" for="lolipop-api-key">
-          <span class="label-icon">🔑</span>
-          ロリポップ！AI Gateway API Key
-        </label>
-        <div class="input-group">
-          <input type="password" id="lolipop-api-key" class="input"
-            placeholder="AI Gateway API キーを入力..." autocomplete="off">
-          <button id="toggle-lolipop-key" class="btn-icon" title="表示/非表示">
-            <span id="toggle-lolipop-icon">👁</span>
-          </button>
+        <div class="field hidden" id="opencode-go-key-field">
+          <label class="label" for="opencode-go-api-key">APIキー</label>
+          <div class="input-group">
+            <input
+              type="password"
+              id="opencode-go-api-key"
+              class="input"
+              placeholder="OpenCode Go API キーを入力…"
+              autocomplete="off"
+            >
+            <button id="toggle-opencode-go-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-opencode-go-icon">表示</span></button>
+          </div>
+          <div id="opencode-go-key-status" role="status" class="key-status hidden"></div>
         </div>
-        <div id="lolipop-key-status" class="key-status hidden"></div>
+
+        <div class="field hidden" id="lolipop-key-field">
+          <label class="label" for="lolipop-api-key">APIキー</label>
+          <div class="input-group">
+            <input type="password" id="lolipop-api-key" class="input"
+              placeholder="AI Gateway API キーを入力…" autocomplete="off">
+            <button id="toggle-lolipop-key" class="btn-icon" aria-pressed="false" aria-label="APIキーを表示"><span id="toggle-lolipop-icon">表示</span></button>
+          </div>
+          <div id="lolipop-key-status" role="status" class="key-status hidden"></div>
+        </div>
+
+        <div class="field" id="gemini-model-field">
+          <label class="label" for="model-select">モデル</label>
+          <select id="model-select" class="select">
+            <option value="gemini-2.0-flash">Gemini 2.0 Flash（高速）</option>
+            <option value="gemini-2.0-flash-lite">Gemini 2.0 Flash Lite（最速）</option>
+            <option value="gemini-2.5-flash-preview-04-17">Gemini 2.5 Flash Preview</option>
+            <option value="gemini-2.5-pro-preview-05-06">Gemini 2.5 Pro（高精度）</option>
+          </select>
+          <button id="gemini-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="lmstudio-model-field">
+          <label class="label" for="lmstudio-model-select">モデル</label>
+          <select id="lmstudio-model-select" class="select">
+            <option value="mlx-community/Hy-MT2-1.8B-4bit">Hy-MT2 1.8B 4bit (読み込み中…)</option>
+          </select>
+          <button id="lmstudio-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="lmstudio-source-lang-field">
+          <label class="label" for="lmstudio-source-lang">翻訳元の言語</label>
+          <select id="lmstudio-source-lang" class="select">
+            <option value="en">English (en)</option>
+            <option value="ja">Japanese (ja)</option>
+            <option value="zh">Chinese (zh)</option>
+            <option value="zh-hant">Traditional Chinese (zh-hant)</option>
+            <option value="ko">Korean (ko)</option>
+            <option value="fr">French (fr)</option>
+            <option value="de">German (de)</option>
+            <option value="es">Spanish (es)</option>
+            <option value="pt">Portuguese (pt)</option>
+            <option value="it">Italian (it)</option>
+            <option value="ru">Russian (ru)</option>
+            <option value="ar">Arabic (ar)</option>
+            <option value="hi">Hindi (hi)</option>
+            <option value="vi">Vietnamese (vi)</option>
+            <option value="th">Thai (th)</option>
+            <option value="id">Indonesian (id)</option>
+            <option value="ms">Malay (ms)</option>
+            <option value="tl">Filipino (tl)</option>
+            <option value="tr">Turkish (tr)</option>
+            <option value="nl">Dutch (nl)</option>
+            <option value="pl">Polish (pl)</option>
+            <option value="sv">Swedish (sv)</option>
+            <option value="cs">Czech (cs)</option>
+            <option value="el">Greek (el)</option>
+            <option value="he">Hebrew (he)</option>
+            <option value="bn">Bengali (bn)</option>
+            <option value="gu">Gujarati (gu)</option>
+            <option value="te">Telugu (te)</option>
+            <option value="mr">Marathi (mr)</option>
+            <option value="ta">Tamil (ta)</option>
+            <option value="ur">Urdu (ur)</option>
+            <option value="fa">Persian (fa)</option>
+            <option value="km">Khmer (km)</option>
+            <option value="my">Burmese (my)</option>
+            <option value="uk">Ukrainian (uk)</option>
+            <option value="bo">Tibetan (bo)</option>
+            <option value="kk">Kazakh (kk)</option>
+            <option value="mn">Mongolian (mn)</option>
+            <option value="ug">Uyghur (ug)</option>
+            <option value="yue">Cantonese (yue)</option>
+          </select>
+        </div>
+
+        <div class="field hidden" id="openrouter-model-field">
+          <label class="label" for="openrouter-model-select">モデル</label>
+          <select id="openrouter-model-select" class="select">
+            <optgroup label="無料モデル">
+              <option value="google/gemma-4-31b-it:free">Gemma 4 31B（無料）</option>
+              <option value="google/gemma-4-26b-a4b-it:free">Gemma 4 26B（無料）</option>
+              <option value="nvidia/nemotron-3-super-120b-a12b:free">Nemotron 3 120B（無料）</option>
+              <option value="minimax/minimax-m2.5:free">Minimax M2.5（無料）</option>
+            </optgroup>
+            <optgroup label="Google Gemini">
+              <option value="google/gemini-3.1-flash-lite-preview">Gemini 3.1 Flash Lite（高速）</option>
+              <option value="google/gemini-3-flash-preview">Gemini 3 Flash（バランス）</option>
+              <option value="google/gemini-3.1-pro-preview">Gemini 3.1 Pro（高精度）</option>
+            </optgroup>
+            <optgroup label="OpenAI">
+              <option value="openai/gpt-5.4-nano">GPT-5.4 Nano（最速・低コスト）</option>
+              <option value="openai/gpt-5.4-mini">GPT-5.4 Mini（高速）</option>
+              <option value="openai/gpt-5.4">GPT-5.4（バランス）</option>
+            </optgroup>
+            <optgroup label="Anthropic">
+              <option value="anthropic/claude-sonnet-4.6">Claude Sonnet 4.6（バランス）</option>
+              <option value="anthropic/claude-opus-4.6">Claude Opus 4.6（高精度）</option>
+            </optgroup>
+            <optgroup label="meta-llama">
+              <option value="meta-llama/llama-4-scout">Llama 4 Scout 17B | $0.08/1M</option>
+              <option value="meta-llama/llama-4-maverick">Llama 4 Maverick 17B | $0.18/1M</option>
+              <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B | $0.12/1M</option>
+            </optgroup>
+          </select>
+        </div>
+
+        <div class="field hidden" id="sambanova-model-field">
+          <label class="label" for="sambanova-model-select">モデル</label>
+          <select id="sambanova-model-select" class="select">
+            <option value="DeepSeek-V3.1">DeepSeek-V3.1（推奨）</option>
+            <option value="Meta-Llama-3.3-70B-Instruct">Meta-Llama-3.3-70B-Instruct</option>
+            <option value="Meta-Llama-3.1-8B-Instruct">Meta-Llama-3.1-8B-Instruct</option>
+            <option value="MiniMax-M2.5">MiniMax-M2.5</option>
+            <option value="gpt-oss-120b">gpt-oss-120b</option>
+            <option value="Qwen3-32B">Qwen3-32B</option>
+          </select>
+          <button id="sambanova-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="nvidia-model-field">
+          <label class="label" for="nvidia-model-select">モデル</label>
+          <select id="nvidia-model-select" class="select">
+            <option value="meta/llama-3.1-70b-instruct">meta/llama-3.1-70b-instruct</option>
+            <option value="meta/llama-3.1-8b-instruct">meta/llama-3.1-8b-instruct</option>
+            <option value="nvidia/llama-3.1-nemotron-70b-instruct">nvidia/llama-3.1-nemotron-70b-instruct</option>
+          </select>
+          <button id="nvidia-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="cerebras-model-field">
+          <label class="label" for="cerebras-model-select">モデル</label>
+          <select id="cerebras-model-select" class="select">
+            <option value="llama-3.3-70b">llama-3.3-70b</option>
+            <option value="llama-3.1-8b">llama-3.1-8b</option>
+            <option value="qwen-3-32b">qwen-3-32b</option>
+          </select>
+          <button id="cerebras-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="plamo-model-field">
+          <label class="label" for="plamo-model-select">モデル</label>
+          <select id="plamo-model-select" class="select">
+            <option value="plamo-2.0-prime">plamo-2.0-prime</option>
+          </select>
+          <button id="plamo-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="opencode-go-model-field">
+          <label class="label" for="opencode-go-model-select">モデル</label>
+          <select id="opencode-go-model-select" class="select">
+            <option value="qwen3.5-plus">Qwen3.5 Plus（推奨）</option>
+            <option value="qwen3.6-plus">Qwen3.6 Plus</option>
+            <option value="kimi-k2.6">Kimi K2.6</option>
+            <option value="kimi-k2.5">Kimi K2.5</option>
+            <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
+            <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
+            <option value="glm-5">GLM-5</option>
+            <option value="glm-5.1">GLM-5.1</option>
+            <option value="mimo-v2.5">MiMo-V2.5</option>
+            <option value="mimo-v2.5-pro">MiMo-V2.5-Pro</option>
+            <option value="minimax-m2.7">MiniMax M2.7</option>
+            <option value="minimax-m2.5">MiniMax M2.5</option>
+          </select>
+          <button id="opencode-go-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+        </div>
+
+        <div class="field hidden" id="lolipop-model-field">
+          <label class="label" for="lolipop-model-select">モデル</label>
+          <select id="lolipop-model-select" class="select" disabled>
+            <option value="">APIキーを入力してモデル一覧を取得</option>
+          </select>
+          <button id="lolipop-refresh" class="refresh"><span class="btn-text">モデル一覧を更新</span></button>
+          <p class="hint-text">このキーで利用できるモデルのみ表示します。</p>
+        </div>
+
+
+        <p class="hint-text" id="key-notice">APIキーはこの端末に暗号化せず保存します。</p>
+        <div class="toggle-field">
+          <label for="google-preview-enabled">Google で先に仮翻訳</label>
+          <input type="checkbox" id="google-preview-enabled" role="switch" aria-describedby="google-preview-hint">
+        </div>
+        <div id="preview-fields" class="field hidden">
+          <label class="label" for="google-translate-api-key">Google Cloud Translation APIキー</label>
+          <input type="password" id="google-translate-api-key" class="input" autocomplete="off" placeholder="Cloud Translation API のキー">
+        </div>
+        <p class="hint-text" id="google-preview-hint">有効にすると原文を Google にも送信します。別途かかる文字数料金は使用量に含まれません。</p>
       </div>
 
-      <div class="field">
-        <label class="label" for="target-lang">
-          <span class="label-icon">🌐</span>
-          翻訳先の言語
-        </label>
-        <select id="target-lang" class="select">
-          <option value="日本語">🇯🇵 日本語</option>
-          <option value="English">🇺🇸 English</option>
-          <option value="中文">🇨🇳 中文</option>
-          <option value="한국어">🇰🇷 한국어</option>
-          <option value="Français">🇫🇷 Français</option>
-          <option value="Deutsch">🇩🇪 Deutsch</option>
-          <option value="Español">🇪🇸 Español</option>
-          <option value="Português">🇧🇷 Português</option>
-          <option value="Italiano">🇮🇹 Italiano</option>
-          <option value="Русский">🇷🇺 Русский</option>
-          <option value="Türkçe">🇹🇷 Türkçe</option>
-          <option value="العربية">🇸🇦 العربية</option>
-          <option value="ไทย">🇹🇭 ไทย</option>
-          <option value="Tiếng Việt">🇻🇳 Tiếng Việt</option>
-          <option value="Bahasa Melayu">🇲🇾 Bahasa Melayu</option>
-          <option value="Bahasa Indonesia">🇮🇩 Bahasa Indonesia</option>
-          <option value="Filipino">🇵🇭 Filipino</option>
-          <option value="हिन्दी">🇮🇳 हिन्दी</option>
-          <option value="繁體中文">🇹🇼 繁體中文</option>
-          <option value="Polski">🇵🇱 Polski</option>
-          <option value="Čeština">🇨🇿 Čeština</option>
-          <option value="Nederlands">🇳🇱 Nederlands</option>
-          <option value="Khmer">🇰🇭 Khmer</option>
-          <option value="မြန်မာ">🇲🇲 မြန်မာ</option>
-          <option value="فارسی">🇮🇷 فارسی</option>
-          <option value="ગુજરાતી">🇮🇳 ગુજરાતી</option>
-          <option value="اردو">🇵🇰 اردو</option>
-          <option value="తెలుగు">🇮🇳 తెలుగు</option>
-          <option value="मराठी">🇮🇳 मराठी</option>
-          <option value="עברית">🇮🇱 עברית</option>
-          <option value="বাংলা">🇧🇩 বাংলা</option>
-          <option value="தமிழ்">🇮🇳 தமிழ்</option>
-          <option value="Українська">🇺🇦 Українська</option>
-          <option value="Tibetan">Tibetan</option>
-          <option value="Kazakh">🇰🇿 Kazakh</option>
-          <option value="Mongolian">🇲🇳 Mongolian</option>
-          <option value="Uyghur">Uyghur</option>
-          <option value="Cantonese">🇭🇰 Cantonese</option>
-        </select>
-      </div>
-
-      <!-- Gemini モデル選択 -->
-      <div class="field" id="gemini-model-field">
-        <label class="label" for="model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="model-select" class="select">
-          <option value="gemini-2.0-flash">Gemini 2.0 Flash（高速）</option>
-          <option value="gemini-2.0-flash-lite">Gemini 2.0 Flash Lite（最速）</option>
-          <option value="gemini-2.5-flash-preview-04-17">Gemini 2.5 Flash Preview</option>
-          <option value="gemini-2.5-pro-preview-05-06">Gemini 2.5 Pro（高精度）</option>
-        </select>
-        <button id="gemini-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 モデル一覧を更新</span>
-        </button>
-      </div>
-
-      <!-- ローカルAPI モデル選択 -->
-      <div class="field hidden" id="lmstudio-model-field">
-        <label class="label" for="lmstudio-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="lmstudio-model-select" class="select">
-          <option value="mlx-community/Hy-MT2-1.8B-4bit">Hy-MT2 1.8B 4bit (読み込み中…)</option>
-        </select>
-        <button id="lmstudio-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 ローカルAPIからモデル一覧を再取得</span>
-        </button>
-      </div>
-
-      <!-- ローカルAPI ソース言語 -->
-      <div class="field hidden" id="lmstudio-source-lang-field">
-        <label class="label" for="lmstudio-source-lang">
-          <span class="label-icon">🔤</span>
-          翻訳元の言語（ページ側）
-        </label>
-        <select id="lmstudio-source-lang" class="select">
-          <option value="en">English (en)</option>
-          <option value="ja">Japanese (ja)</option>
-          <option value="zh">Chinese (zh)</option>
-          <option value="zh-hant">Traditional Chinese (zh-hant)</option>
-          <option value="ko">Korean (ko)</option>
-          <option value="fr">French (fr)</option>
-          <option value="de">German (de)</option>
-          <option value="es">Spanish (es)</option>
-          <option value="pt">Portuguese (pt)</option>
-          <option value="it">Italian (it)</option>
-          <option value="ru">Russian (ru)</option>
-          <option value="ar">Arabic (ar)</option>
-          <option value="hi">Hindi (hi)</option>
-          <option value="vi">Vietnamese (vi)</option>
-          <option value="th">Thai (th)</option>
-          <option value="id">Indonesian (id)</option>
-          <option value="ms">Malay (ms)</option>
-          <option value="tl">Filipino (tl)</option>
-          <option value="tr">Turkish (tr)</option>
-          <option value="nl">Dutch (nl)</option>
-          <option value="pl">Polish (pl)</option>
-          <option value="sv">Swedish (sv)</option>
-          <option value="cs">Czech (cs)</option>
-          <option value="el">Greek (el)</option>
-          <option value="he">Hebrew (he)</option>
-          <option value="bn">Bengali (bn)</option>
-          <option value="gu">Gujarati (gu)</option>
-          <option value="te">Telugu (te)</option>
-          <option value="mr">Marathi (mr)</option>
-          <option value="ta">Tamil (ta)</option>
-          <option value="ur">Urdu (ur)</option>
-          <option value="fa">Persian (fa)</option>
-          <option value="km">Khmer (km)</option>
-          <option value="my">Burmese (my)</option>
-          <option value="uk">Ukrainian (uk)</option>
-          <option value="bo">Tibetan (bo)</option>
-          <option value="kk">Kazakh (kk)</option>
-          <option value="mn">Mongolian (mn)</option>
-          <option value="ug">Uyghur (ug)</option>
-          <option value="yue">Cantonese (yue)</option>
-        </select>
-      </div>
-
-      <!-- OpenRouter モデル選択 -->
-      <div class="field hidden" id="openrouter-model-field">
-        <label class="label" for="openrouter-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="openrouter-model-select" class="select">
-          <optgroup label="無料モデル">
-            <option value="google/gemma-4-31b-it:free">Gemma 4 31B（無料）</option>
-            <option value="google/gemma-4-26b-a4b-it:free">Gemma 4 26B（無料）</option>
-            <option value="nvidia/nemotron-3-super-120b-a12b:free">Nemotron 3 120B（無料）</option>
-            <option value="minimax/minimax-m2.5:free">Minimax M2.5（無料）</option>
-          </optgroup>
-          <optgroup label="Google Gemini">
-            <option value="google/gemini-3.1-flash-lite-preview">Gemini 3.1 Flash Lite（高速）</option>
-            <option value="google/gemini-3-flash-preview">Gemini 3 Flash（バランス）</option>
-            <option value="google/gemini-3.1-pro-preview">Gemini 3.1 Pro（高精度）</option>
-          </optgroup>
-          <optgroup label="OpenAI">
-            <option value="openai/gpt-5.4-nano">GPT-5.4 Nano（最速・低コスト）</option>
-            <option value="openai/gpt-5.4-mini">GPT-5.4 Mini（高速）</option>
-            <option value="openai/gpt-5.4">GPT-5.4（バランス）</option>
-          </optgroup>
-          <optgroup label="Anthropic">
-            <option value="anthropic/claude-sonnet-4.6">Claude Sonnet 4.6（バランス）</option>
-            <option value="anthropic/claude-opus-4.6">Claude Opus 4.6（高精度）</option>
-          </optgroup>
-          <optgroup label="meta-llama">
-            <option value="meta-llama/llama-4-scout">Llama 4 Scout 17B | $0.08/1M</option>
-            <option value="meta-llama/llama-4-maverick">Llama 4 Maverick 17B | $0.18/1M</option>
-            <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B | $0.12/1M</option>
-          </optgroup>
-        </select>
-      </div>
-
-      <!-- SambaNova モデル選択 -->
-      <div class="field hidden" id="sambanova-model-field">
-        <label class="label" for="sambanova-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="sambanova-model-select" class="select">
-          <option value="DeepSeek-V3.1">DeepSeek-V3.1（推奨）</option>
-          <option value="Meta-Llama-3.3-70B-Instruct">Meta-Llama-3.3-70B-Instruct</option>
-          <option value="Meta-Llama-3.1-8B-Instruct">Meta-Llama-3.1-8B-Instruct</option>
-          <option value="MiniMax-M2.5">MiniMax-M2.5</option>
-          <option value="gpt-oss-120b">gpt-oss-120b</option>
-          <option value="Qwen3-32B">Qwen3-32B</option>
-        </select>
-        <button id="sambanova-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-      </div>
-
-      <!-- NVIDIA モデル選択 -->
-      <div class="field hidden" id="nvidia-model-field">
-        <label class="label" for="nvidia-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="nvidia-model-select" class="select">
-          <option value="meta/llama-3.1-70b-instruct">meta/llama-3.1-70b-instruct</option>
-          <option value="meta/llama-3.1-8b-instruct">meta/llama-3.1-8b-instruct</option>
-          <option value="nvidia/llama-3.1-nemotron-70b-instruct">nvidia/llama-3.1-nemotron-70b-instruct</option>
-        </select>
-        <button id="nvidia-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-      </div>
-
-      <!-- Cerebras モデル選択 -->
-      <div class="field hidden" id="cerebras-model-field">
-        <label class="label" for="cerebras-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="cerebras-model-select" class="select">
-          <option value="llama-3.3-70b">llama-3.3-70b</option>
-          <option value="llama-3.1-8b">llama-3.1-8b</option>
-          <option value="qwen-3-32b">qwen-3-32b</option>
-        </select>
-        <button id="cerebras-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-      </div>
-
-      <!-- PlaMo モデル選択 -->
-      <div class="field hidden" id="plamo-model-field">
-        <label class="label" for="plamo-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="plamo-model-select" class="select">
-          <option value="plamo-2.0-prime">plamo-2.0-prime</option>
-        </select>
-        <button id="plamo-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-      </div>
-
-      <!-- OpenCode Go モデル選択 -->
-      <div class="field hidden" id="opencode-go-model-field">
-        <label class="label" for="opencode-go-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="opencode-go-model-select" class="select">
-          <option value="qwen3.5-plus">Qwen3.5 Plus（推奨）</option>
-          <option value="qwen3.6-plus">Qwen3.6 Plus</option>
-          <option value="kimi-k2.6">Kimi K2.6</option>
-          <option value="kimi-k2.5">Kimi K2.5</option>
-          <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
-          <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-          <option value="glm-5">GLM-5</option>
-          <option value="glm-5.1">GLM-5.1</option>
-          <option value="mimo-v2.5">MiMo-V2.5</option>
-          <option value="mimo-v2.5-pro">MiMo-V2.5-Pro</option>
-          <option value="minimax-m2.7">MiniMax M2.7</option>
-          <option value="minimax-m2.5">MiniMax M2.5</option>
-        </select>
-        <button id="opencode-go-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-      </div>
-
-      <div class="field hidden" id="lolipop-model-field">
-        <label class="label" for="lolipop-model-select">
-          <span class="label-icon">🤖</span>
-          モデル
-        </label>
-        <select id="lolipop-model-select" class="select" disabled>
-          <option value="">APIキーを入力してモデル一覧を取得</option>
-        </select>
-        <button id="lolipop-refresh" class="btn btn-secondary btn-sm" style="margin-top: 6px;">
-          <span class="btn-text">🔄 APIでモデル一覧を取得</span>
-        </button>
-        <p class="hint-text">このAPIキーで許可されたモデルを取得します。autoがある場合はGateway側で自動選択できます。</p>
-      </div>
-
-      <div class="field">
-        <label class="label" for="batch-size">
-          <span class="label-icon">📦</span>
-          バッチ許容量
-        </label>
-        <select id="batch-size" class="select">
-          <option value="1500">小（1500文字）— Gemma 4 / ローカル推奨</option>
-          <option value="3000" selected>中（3000文字）— バランス</option>
-          <option value="8000">大（8000文字）— クラウド/API高速向け</option>
-          <option value="20000">特大（20000文字）— 大容量API向け</option>
-          <option value="0">無制限 — 検証用</option>
-        </select>
-      </div>
-
-      <div class="field toggle-field">
-        <label class="toggle-label" for="context-aware-parallel">文脈を保って並列翻訳</label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="context-aware-parallel" aria-describedby="context-parallel-hint">
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <p id="context-parallel-hint" class="hint-text" style="margin-bottom:12px">ON：セル・表の行・段落の区切りを優先し、見出しと周辺文を添えて下の並列数で処理します。参照文の分だけ入力料金が増える場合があります。次回の翻訳から適用。OFF：従来方式。</p>
-
-      <div class="field">
-        <label class="label" for="context-parallelism">文脈付き翻訳の並列数</label>
-        <select id="context-parallelism" class="select" aria-describedby="parallelism-hint">
+      <details id="advanced">
+        <summary>翻訳の詳細設定</summary>
+        <p class="hint-text">ここでの変更は自動保存され、次回の翻訳から反映されます。</p>
+        <div class="field">
+          <label class="label" for="batch-size">一度に送る文字数の目安</label>
+          <select id="batch-size" class="select">
+            <option value="1500">小（1500文字）— Gemma 4 / ローカル推奨</option>
+            <option value="3000" selected>中（3000文字）— バランス</option>
+            <option value="8000">大（8000文字）— クラウド/API高速向け</option>
+            <option value="20000">特大（20000文字）— 大容量API向け</option>
+            <option value="0">無制限 — 検証用</option>
+          </select>
+        </div>
+        <div class="toggle-field">
+          <label for="context-aware-parallel">文脈を保って並列翻訳</label>
+          <input type="checkbox" id="context-aware-parallel" role="switch" aria-describedby="context-parallel-hint">
+        </div>
+        <p id="context-parallel-hint" class="hint-text">見出しと周辺の文を添えて翻訳します。入力料金が増える場合があります。</p>
+        <div class="field" id="parallel-options">
+          <label class="label" for="context-parallelism">同時に処理する件数</label>
+          <select id="context-parallelism" class="select" aria-describedby="parallelism-hint">
           <option value="1">1（順次処理）</option><option value="2">2</option>
           <option value="3" selected>3（標準）</option><option value="4">4</option>
           <option value="5">5</option><option value="6">6</option>
         </select>
-        <p class="hint-text" id="parallelism-hint">ON時・次回のページ翻訳から適用。増やすと待ち時間が短くなる場合がありますが、APIのレート制限で遅くなる場合もあります。</p>
-      </div>
-
-      <div class="field toggle-field">
-        <label class="toggle-label" for="google-preview-enabled">Googleで先に仮翻訳</label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="google-preview-enabled" aria-describedby="google-preview-hint">
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <div class="field">
-        <label class="label" for="google-translate-api-key">Google Cloud Translation APIキー</label>
-        <input type="password" id="google-translate-api-key" class="input" autocomplete="off" placeholder="Cloud Translation APIのキー">
-        <p class="hint-text" id="google-preview-hint">設定を保存すると適用されます。Googleの仮訳を表示し、届いたLLMの訳文に置き換えます。Googleが失敗した場合もLLM翻訳は続行します。</p>
-        <p class="hint-text">Cloud Translation APIの有効化と課金設定が必要です。ON時は原文をGoogleにも送信し、Googleの文字数課金が別途発生します（使用量表示には含みません）。キーはこの端末に保存します。</p>
-      </div>
-
-      <button id="save-settings" class="btn btn-secondary">
-        <span class="btn-text">💾 設定を保存</span>
-      </button>
-
-    </section>
-
-    <details class="maintenance">
-      <summary>使用量・キャッシュ・詳細ログ</summary>
-      <div class="section">
-      <button id="clear-cache" class="btn btn-warning btn-sm">
-        <span class="btn-text">🗑 全キャッシュをクリア</span>
-      </button>
-      <div id="cache-sites-panel" class="cache-sites-panel">
-        <div class="cache-sites-header">
-          <span class="cache-sites-title">📦 サイト別キャッシュ</span>
-          <button id="toggle-cache-sites" class="btn btn-outline btn-xs">
-            <span class="btn-text">▼ 表示</span>
-          </button>
+          <p id="parallelism-hint" class="hint-text">増やすと API の回数制限に達しやすくなります。</p>
         </div>
-        <div id="cache-sites-list" class="cache-sites-list" style="display:none;"></div>
-      </div>
-
-      <div class="field toggle-field">
-        <label class="toggle-label" for="verbose-log">
-          <span class="label-icon">🔍</span>
-          <span>詳細ログ（verbose）</span>
-        </label>
-        <label class="toggle-switch">
-          <input type="checkbox" id="verbose-log">
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      </div>
-    <!-- 使用量セクション -->
-    <section class="section" id="usage-section">
-      <div class="divider"></div>
-      <button id="toggle-usage" class="btn btn-secondary btn-sm">
-        <span class="btn-text">📊 使用量を表示</span>
-      </button>
-      <div id="usage-viewer" class="usage-viewer hidden">
-        <div class="usage-header">
-          <span class="usage-title">API使用量</span>
-          <button id="clear-usage" class="btn-icon btn-icon-sm" title="使用量をリセット">🗑</button>
-        </div>
-        <div id="usage-content" class="usage-content">
-          <p class="usage-empty">使用データがありません</p>
+      </details>
+      <div class="save-bar">
+        <div id="settings-status" class="status-message hidden" role="status"></div>
+        <div class="line">
+          <button id="discard-settings" class="secondary hidden">変更を破棄</button>
+          <button id="save-settings" class="primary"><span class="btn-text">保存して接続確認</span></button>
         </div>
       </div>
     </section>
 
-    <!-- ログセクション -->
-    <section class="section" id="log-section">
-      <div class="divider"></div>
-      <button id="toggle-logs" class="btn btn-secondary btn-sm">
-        <span class="btn-text">📋 ログを表示</span>
-      </button>
-      <div id="log-viewer" class="log-viewer hidden">
-        <div class="log-header">
-          <span class="log-title">開発者ログ</span>
-          <button id="clear-logs" class="btn-icon btn-icon-sm" title="ログをクリア">🗑</button>
+    <section role="tabpanel" id="usage-section" aria-labelledby="tab-usage" hidden>
+      <div id="admin-status" class="status-message hidden" role="status"></div>
+      <div class="line">
+        <h2>API 使用量</h2>
+        <button id="refresh-usage" class="text-button">更新</button>
+      </div>
+      <div id="usage-content" role="status"></div>
+      <button id="clear-usage" class="text-button danger">使用量をリセット</button>
+
+      <details id="cache-sites-panel">
+        <summary>サイト別キャッシュ</summary>
+        <div id="cache-sites-list"></div>
+        <button id="clear-cache" class="text-button danger"><span class="btn-text">全サイトのキャッシュを削除</span></button>
+      </details>
+      <details id="log-section">
+        <summary>開発者ログ</summary>
+        <div class="toggle-field">
+          <label for="verbose-log">詳細ログを記録</label>
+          <input type="checkbox" id="verbose-log" role="switch">
         </div>
         <div class="log-filters">
           <div class="log-level-filters">
@@ -677,25 +517,20 @@
             </label>
           </div>
           <div class="log-source-filters">
-            <button class="log-src-btn active" data-source="all">全て</button>
-            <button class="log-src-btn" data-source="background">BG</button>
-            <button class="log-src-btn" data-source="content">CT</button>
+            <button class="log-src-btn active" data-source="all" aria-pressed="true">すべて</button>
+            <button class="log-src-btn" data-source="background" aria-pressed="false">拡張機能</button>
+            <button class="log-src-btn" data-source="content" aria-pressed="false">ページ</button>
           </div>
         </div>
-        <div id="log-list" class="log-list">
-          <p class="log-empty">ログはありません</p>
+
+        <div id="log-list"></div>
+        <div class="line">
+          <button id="refresh-logs" class="text-button">更新</button>
+          <button id="clear-logs" class="text-button danger">ログを削除</button>
         </div>
-      </div>
+      </details>
     </section>
-
-    </details>
-
-    <!-- フッター -->
-    <footer class="footer">
-      <p>複数のLLM APIを使用したAI翻訳</p>
-    </footer>
-  </div>
-
+  </main>
   <script src="popup.js"></script>
 </body>
 </html>

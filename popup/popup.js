@@ -8,12 +8,16 @@ function normalizeContextParallelism(value) {
 
 // DOM要素の取得
 const elements = {
+    connections: document.getElementById('connection-settings'),
+    setup: document.getElementById('setup-btn'),
+    discard: document.getElementById('discard-settings'),
+    settingsStatus: document.getElementById('settings-status'),
+    adminStatus: document.getElementById('admin-status'),
     apiProvider: document.getElementById('api-provider'),
     // Gemini
     geminiKeyField: document.getElementById('gemini-key-field'),
     apiKey: document.getElementById('api-key'),
     toggleKey: document.getElementById('toggle-key'),
-    toggleIcon: document.getElementById('toggle-icon'),
     keyStatus: document.getElementById('key-status'),
     geminiModelField: document.getElementById('gemini-model-field'),
     modelSelect: document.getElementById('model-select'),
@@ -22,15 +26,12 @@ const elements = {
     openrouterKeyField: document.getElementById('openrouter-key-field'),
     openrouterApiKey: document.getElementById('openrouter-api-key'),
     toggleOpenrouterKey: document.getElementById('toggle-openrouter-key'),
-    toggleOpenrouterIcon: document.getElementById('toggle-openrouter-icon'),
-    openrouterKeyStatus: document.getElementById('openrouter-key-status'),
     openrouterModelField: document.getElementById('openrouter-model-field'),
     openrouterModelSelect: document.getElementById('openrouter-model-select'),
     // SambaNova
     sambanovaKeyField: document.getElementById('sambanova-key-field'),
     sambanovaApiKey: document.getElementById('sambanova-api-key'),
     toggleSambanovaKey: document.getElementById('toggle-sambanova-key'),
-    toggleSambanovaIcon: document.getElementById('toggle-sambanova-icon'),
     sambanovaKeyStatus: document.getElementById('sambanova-key-status'),
     sambanovaModelField: document.getElementById('sambanova-model-field'),
     sambanovaModelSelect: document.getElementById('sambanova-model-select'),
@@ -39,7 +40,6 @@ const elements = {
     nvidiaKeyField: document.getElementById('nvidia-key-field'),
     nvidiaApiKey: document.getElementById('nvidia-api-key'),
     toggleNvidiaKey: document.getElementById('toggle-nvidia-key'),
-    toggleNvidiaIcon: document.getElementById('toggle-nvidia-icon'),
     nvidiaKeyStatus: document.getElementById('nvidia-key-status'),
     nvidiaModelField: document.getElementById('nvidia-model-field'),
     nvidiaModelSelect: document.getElementById('nvidia-model-select'),
@@ -48,7 +48,6 @@ const elements = {
     cerebrasKeyField: document.getElementById('cerebras-key-field'),
     cerebrasApiKey: document.getElementById('cerebras-api-key'),
     toggleCerebrasKey: document.getElementById('toggle-cerebras-key'),
-    toggleCerebrasIcon: document.getElementById('toggle-cerebras-icon'),
     cerebrasKeyStatus: document.getElementById('cerebras-key-status'),
     cerebrasModelField: document.getElementById('cerebras-model-field'),
     cerebrasModelSelect: document.getElementById('cerebras-model-select'),
@@ -57,7 +56,6 @@ const elements = {
     plamoKeyField: document.getElementById('plamo-key-field'),
     plamoApiKey: document.getElementById('plamo-api-key'),
     togglePlamoKey: document.getElementById('toggle-plamo-key'),
-    togglePlamoIcon: document.getElementById('toggle-plamo-icon'),
     plamoKeyStatus: document.getElementById('plamo-key-status'),
     plamoModelField: document.getElementById('plamo-model-field'),
     plamoModelSelect: document.getElementById('plamo-model-select'),
@@ -66,7 +64,6 @@ const elements = {
     opencodeGoKeyField: document.getElementById('opencode-go-key-field'),
     opencodeGoApiKey: document.getElementById('opencode-go-api-key'),
     toggleOpencodeGoKey: document.getElementById('toggle-opencode-go-key'),
-    toggleOpencodeGoIcon: document.getElementById('toggle-opencode-go-icon'),
     opencodeGoKeyStatus: document.getElementById('opencode-go-key-status'),
     opencodeGoModelField: document.getElementById('opencode-go-model-field'),
     opencodeGoModelSelect: document.getElementById('opencode-go-model-select'),
@@ -75,7 +72,6 @@ const elements = {
     lolipopKeyField: document.getElementById('lolipop-key-field'),
     lolipopApiKey: document.getElementById('lolipop-api-key'),
     toggleLolipopKey: document.getElementById('toggle-lolipop-key'),
-    toggleLolipopIcon: document.getElementById('toggle-lolipop-icon'),
     lolipopKeyStatus: document.getElementById('lolipop-key-status'),
     lolipopModelField: document.getElementById('lolipop-model-field'),
     lolipopModelSelect: document.getElementById('lolipop-model-select'),
@@ -109,17 +105,12 @@ const elements = {
     progressPercent: document.getElementById('progress-percent'),
     progressFill: document.getElementById('progress-fill'),
     statusMessage: document.getElementById('status-message'),
-    toggleLogs: document.getElementById('toggle-logs'),
-    logViewer: document.getElementById('log-viewer'),
     logList: document.getElementById('log-list'),
     clearLogs: document.getElementById('clear-logs'),
-    toggleUsage: document.getElementById('toggle-usage'),
-    usageViewer: document.getElementById('usage-viewer'),
     usageContent: document.getElementById('usage-content'),
     clearUsage: document.getElementById('clear-usage'),
     clearCache: document.getElementById('clear-cache'),
     cacheSitesPanel: document.getElementById('cache-sites-panel'),
-    toggleCacheSites: document.getElementById('toggle-cache-sites'),
     cacheSitesList: document.getElementById('cache-sites-list')
 };
 
@@ -136,7 +127,7 @@ const MESSAGE_TIMEOUT_MS = 30000;
 
 function normalizeProvider(provider) {
     if (provider === 'groq') return 'gemini';
-    return provider || 'gemini';
+    return Object.hasOwn(providerFields, provider) ? provider : 'gemini';
 }
 
 function resolveBatchMaxChars(value) {
@@ -186,10 +177,155 @@ let activeOperationId = null;
 let savedRevision = null;
 let providerDirty = false;
 let translatingNow = false;
+let canRestore = false;
+let configured = false;
+let restrictedPage = false;
+let saving = false;
+let savingTarget = false;
+const savedOptions = new WeakMap();
+let savedTarget = '日本語';
+let currentPanel = 'translate';
+const byId = id => document.getElementById(id);
+const providerFields = {
+    gemini: ['apiKey', 'model'],
+    openrouter: ['openrouterApiKey', 'openrouterModel'],
+    sambanova: ['sambanovaApiKey', 'sambanovaModel'],
+    nvidia: ['nvidiaApiKey', 'nvidiaModel'],
+    cerebras: ['cerebrasApiKey', 'cerebrasModel'],
+    plamo: ['plamoApiKey', 'plamoModel'],
+    opencodego: ['opencodeGoApiKey', 'opencodeGoModel'],
+    lolipop: ['lolipopApiKey', 'lolipopModel'],
+    lmstudio: ['lmstudioEndpoint', 'lmstudioModel']
+};
+
+function switchPanel(id, focus = true) {
+    currentPanel = id;
+    for (const tab of document.querySelectorAll('[role="tab"]')) {
+        const active = tab.id === 'tab-' + id;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        byId(tab.getAttribute('aria-controls')).hidden = !active;
+        if (active && focus) tab.focus();
+    }
+    window.scrollTo(0, 0);
+    if (id === 'usage') {
+        loadUsage();
+        if (elements.cacheSitesPanel.open) loadCacheSites();
+        if (byId('log-section').open) loadLogs();
+    }
+}
+
+function renderActions() {
+    const needsSetup = !configured || providerDirty;
+    const { translateBtn, restoreBtn, setup } = elements;
+    setup.classList.toggle('hidden', translatingNow || !needsSetup);
+    setup.textContent = providerDirty ? '未保存の設定を確認' : '翻訳サービスを設定';
+    translateBtn.classList.toggle('hidden', translatingNow || needsSetup);
+    translateBtn.classList.toggle('secondary', canRestore);
+    translateBtn.classList.toggle('primary', !canRestore);
+    translateBtn.querySelector('.btn-text').textContent = canRestore ? '再翻訳' : 'このページを翻訳';
+    translateBtn.disabled = translatingNow || providerDirty || restrictedPage || savingTarget;
+    restoreBtn.classList.toggle('hidden', translatingNow || !canRestore);
+    elements.targetLang.disabled = translatingNow || savingTarget;
+    elements.discard.classList.toggle('hidden', !providerDirty);
+    elements.saveSettings.disabled = saving || translatingNow;
+    if (!saving) elements.saveSettings.querySelector('.btn-text').textContent = translatingNow
+        ? '翻訳終了後に保存できます' : '保存して接続確認';
+    byId('actions').classList.toggle('hidden', translatingNow);
+}
+
+function showConnection(settings) {
+    const provider = normalizeProvider(settings.apiProvider);
+    const [key, model] = providerFields[provider];
+    const name = [...elements.apiProvider.options].find(option => option.value === provider)?.textContent || provider;
+    configured = provider === 'lmstudio' || !!settings[key] && (provider !== 'lolipop' || !!settings[model]);
+    const modelId = settings[model] || '標準モデル';
+    byId('setup-hint').classList.toggle('hidden', configured);
+    byId('service-label').textContent = name;
+    byId('model-label').textContent = modelId;
+    byId('model-label').title = configured ? modelId : '';
+    byId('edit-service').classList.toggle('hidden', !configured);
+    byId('preview-note').classList.toggle('hidden', !settings.googlePreviewEnabled);
+    const source = byId('source-label');
+    source.textContent = '自動判定';
+    if (provider === 'lmstudio' && !/plamo-3-translate/i.test(modelId)) {
+        const lang = settings.lmstudioSourceLang || 'en';
+        try { source.textContent = new Intl.DisplayNames('ja', { type: 'language' }).of(lang); }
+        catch { source.textContent = lang; }
+    }
+    source.title = source.textContent;
+    renderActions();
+}
+
+function updateOptions() {
+    byId('preview-fields').classList.toggle('hidden', !elements.googlePreviewEnabled.checked);
+    byId('key-notice').classList.toggle('hidden', elements.apiProvider.value === 'lmstudio' && !elements.googlePreviewEnabled.checked);
+    byId('parallel-options').classList.toggle('hidden', !elements.contextAwareParallel.checked);
+    elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
+}
+
+function markDirty() {
+    providerDirty = true;
+    renderActions();
+    showMessage(elements.settingsStatus, '未保存の変更があります。', 'info');
+}
+
+function setUpNavigation() {
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    tabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => switchPanel(tab.id.slice(4)));
+        tab.addEventListener('keydown', event => {
+            const target = { ArrowLeft: (i + tabs.length - 1) % tabs.length,
+                ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            switchPanel(tabs[target].id.slice(4));
+        });
+    });
+    for (const button of [elements.setup, byId('edit-service')]) {
+        button.addEventListener('click', () => {
+            switchPanel('settings', false);
+            elements.apiProvider.focus();
+        });
+    }
+    elements.connections.addEventListener('input', event => {
+        event.target.closest('.field')?.querySelector('.key-status')?.classList.add('hidden');
+        markDirty();
+    });
+    elements.connections.addEventListener('change', markDirty);
+    elements.googlePreviewEnabled.addEventListener('change', updateOptions);
+    elements.discard.addEventListener('click', async () => {
+        providerDirty = false;
+        elements.settingsStatus.classList.add('hidden');
+        document.querySelectorAll('.key-status').forEach(el => el.classList.add('hidden'));
+        await loadSettings();
+        showMessage(elements.settingsStatus, '保存済みの設定に戻しました。', 'success');
+    });
+    elements.targetLang.addEventListener('change', async () => {
+        const targetLang = elements.targetLang.value;
+        savingTarget = true;
+        renderActions();
+        try {
+            await settingsStorage.set({ targetLang });
+            savedTarget = targetLang;
+            if (canRestore) showStatus('「再翻訳」で選んだ言語に変更できます。', 'info');
+        } catch {
+            elements.targetLang.value = savedTarget;
+            showStatus('翻訳先を保存できませんでした。', 'error');
+        } finally { savingTarget = false; renderActions(); }
+    });
+}
 const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 
 async function init() {
     setupEventListeners();
+    chrome.commands?.getAll().then(commands => {
+        const shortcut = commands.find(c => c.name === 'translate-page')?.shortcut;
+        if (shortcut) {
+            byId('shortcut').textContent = shortcut;
+            byId('shortcut').hidden = false;
+        }
+    }).catch(() => {});
     await Promise.all([loadSettings(), checkTranslationState()]);
 }
 
@@ -240,30 +376,11 @@ async function loadSettings() {
         elements.apiProvider.value = provider;
         updateProviderUI(provider);
 
-        if (result.apiKey) {
-            elements.apiKey.value = result.apiKey;
+        for (const [key, model] of Object.values(providerFields)) {
+            elements[key].value = result[key] || (key === 'lmstudioEndpoint' ? 'http://localhost:1234' : '');
+            if (model !== 'lolipopModel') selectSavedModel(elements[model + 'Select'], result[model]);
         }
-
-        if (result.openrouterApiKey) {
-            elements.openrouterApiKey.value = result.openrouterApiKey;
-        }
-
-        if (result.sambanovaApiKey) {
-            elements.sambanovaApiKey.value = result.sambanovaApiKey;
-        }
-        if (result.nvidiaApiKey) {
-            elements.nvidiaApiKey.value = result.nvidiaApiKey;
-        }
-        if (result.cerebrasApiKey) {
-            elements.cerebrasApiKey.value = result.cerebrasApiKey;
-        }
-        if (result.plamoApiKey) {
-            elements.plamoApiKey.value = result.plamoApiKey;
-        }
-        if (result.opencodeGoApiKey) {
-            elements.opencodeGoApiKey.value = result.opencodeGoApiKey;
-        }
-        elements.lolipopApiKey.value = result.lolipopApiKey || '';
+        if (!result.lolipopModel) resetLolipopModels();
         if (result.lolipopModel) {
             const option = document.createElement('option');
             option.value = result.lolipopModel;
@@ -272,46 +389,25 @@ async function loadSettings() {
             elements.lolipopModelSelect.value = result.lolipopModel;
         }
 
-        if (result.lmstudioEndpoint) {
-            elements.lmstudioEndpoint.value = result.lmstudioEndpoint;
-        }
+        elements.lmstudioSourceLang.value = result.lmstudioSourceLang || 'en';
+        savedTarget = result.targetLang || '日本語';
+        elements.targetLang.value = savedTarget;
 
-        if (result.lmstudioSourceLang) {
-            elements.lmstudioSourceLang.value = result.lmstudioSourceLang;
-        }
-
-        // 有効なクレデンシャルがあれば翻訳ボタンを有効化
-        let activeKey;
-        if (provider === 'openrouter') activeKey = result.openrouterApiKey;
-        else if (provider === 'sambanova') activeKey = result.sambanovaApiKey;
-        else if (provider === 'nvidia') activeKey = result.nvidiaApiKey;
-        else if (provider === 'cerebras') activeKey = result.cerebrasApiKey;
-        else if (provider === 'plamo') activeKey = result.plamoApiKey;
-        else if (provider === 'opencodego') activeKey = result.opencodeGoApiKey;
-        else if (provider === 'lolipop') activeKey = result.lolipopApiKey && result.lolipopModel;
-        else if (provider === 'lmstudio') activeKey = result.lmstudioEndpoint || elements.lmstudioEndpoint.value;
-        else activeKey = result.apiKey;
-        if (activeKey && !translatingNow && !providerDirty) {
-            elements.translateBtn.disabled = false;
-        }
-
-        if (result.targetLang) {
-            elements.targetLang.value = result.targetLang;
-        }
-
-        if (result.batchMaxChars !== undefined) {
-            elements.batchSize.value = String(result.batchMaxChars);
-        }
+        elements.batchSize.value = String(result.batchMaxChars ?? 3000);
+        savedOptions.set(elements.batchSize, elements.batchSize.value);
 
         elements.googlePreviewEnabled.checked = !!result.googlePreviewEnabled;
         elements.googleTranslateApiKey.value = result.googleTranslateApiKey || '';
         elements.contextParallelism.value = String(normalizeContextParallelism(result.contextParallelism));
+        savedOptions.set(elements.contextParallelism, elements.contextParallelism.value);
         elements.contextAwareParallel.checked = !!result.contextAwareParallel;
         elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
         elements.translationUnderline.checked = result.translationUnderline !== false;
         elements.originalTooltip.checked = result.originalTooltip !== false;
         elements.autoTranslate.checked = !!result.autoTranslate;
         elements.verboseLog.checked = !!result.verboseLog;
+        updateOptions();
+        showConnection(result);
 
         if (provider === 'gemini' && result.apiKey) {
             await loadGeminiModels(result.apiKey, result.model);
@@ -366,7 +462,7 @@ async function loadSettings() {
         }
 
     } catch (error) {
-        console.error('Failed to load settings:', error);
+        showStatus('保存した設定を読み込めませんでした。ポップアップを開き直してください。', 'error');
     }
 }
 
@@ -424,7 +520,7 @@ async function loadGeminiModels(apiKey, savedModel) {
 
     const btn = elements.geminiRefresh;
     const btnText = btn?.querySelector('.btn-text');
-    if (btn) { btn.disabled = true; if (btnText) btnText.textContent = '🔄 取得中…'; }
+    if (btn) { btn.disabled = true; if (btnText) btnText.textContent = '取得中…'; }
 
     try {
         const controller = new AbortController();
@@ -463,7 +559,7 @@ async function loadGeminiModels(apiKey, savedModel) {
             select.value = target;
         }
 
-        showKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (err) {
         // フォールバック: ハードコードリストを使用
         const currentVal = select.value;
@@ -480,10 +576,10 @@ async function loadGeminiModels(apiKey, savedModel) {
         } else if (currentVal) {
             select.value = currentVal;
         }
-        showKeyStatus(`⚠️ モデル一覧の取得に失敗: ${err.message}`, 'error');
+        showKeyStatus(`モデル一覧の取得に失敗: ${err.message}`, 'error');
     } finally {
         selectSavedModel(select, savedModel);
-        if (btn) { btn.disabled = false; if (btnText) btnText.textContent = '🔄 APIキーでモデル一覧を取得'; }
+        if (btn) { btn.disabled = false; if (btnText) btnText.textContent = 'モデル一覧を更新'; }
     }
 }
 
@@ -544,7 +640,7 @@ async function loadLMStudioModels(savedModel) {
                 || [...select.options].find(o => /translategemma/i.test(o.value));
             if (preferred) select.value = preferred.value;
         }
-        showLMStudioKeyStatus(`✅ ${models.length}件のモデルが見つかりました`, 'success');
+        showLMStudioKeyStatus(`${models.length}件のモデルが見つかりました`, 'success');
     } catch (error) {
         select.innerHTML = '';
         LMSTUDIO_FALLBACK_MODELS.forEach(m => {
@@ -562,7 +658,7 @@ async function loadLMStudioModels(savedModel) {
             }
             select.value = savedModel;
         }
-        showLMStudioKeyStatus(`⚠️ ローカルAPIに接続できません: ${error.message}`, 'error');
+        showLMStudioKeyStatus(`ローカルAPIに接続できません: ${error.message}`, 'error');
     }
 }
 
@@ -724,7 +820,7 @@ function sortSambaNovaModels(models) {
 
 async function loadSambaNovaModels(savedModel) {
     const select = elements.sambanovaModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     const apiKey = elements.sambanovaApiKey.value.trim();
 
@@ -775,19 +871,19 @@ async function loadSambaNovaModels(savedModel) {
         }
 
         applyModels(models);
-        showSambanovaKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showSambanovaKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (error) {
         clearTimeout(timeoutId);
         applyModels(SAMBANOVA_FALLBACK_MODELS);
         if (error.name !== 'AbortError') {
-            showSambanovaKeyStatus(`⚠️ モデル取得失敗: ${error.message}`, 'error');
+            showSambanovaKeyStatus(`モデル取得失敗: ${error.message}`, 'error');
         }
     }
 }
 
 async function loadNvidiaModels(savedModel) {
     const select = elements.nvidiaModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.nvidiaApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -831,19 +927,19 @@ async function loadNvidiaModels(savedModel) {
             throw new Error('利用可能なチャットモデルがありません');
         }
         applyModels(models);
-        showNvidiaKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showNvidiaKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (error) {
         clearTimeout(timeoutId);
         applyModels(NVIDIA_FALLBACK_MODELS);
         if (error.name !== 'AbortError') {
-            showNvidiaKeyStatus(`⚠️ モデル取得失敗: ${error.message}`, 'error');
+            showNvidiaKeyStatus(`モデル取得失敗: ${error.message}`, 'error');
         }
     }
 }
 
 async function loadCerebrasModels(savedModel) {
     const select = elements.cerebrasModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.cerebrasApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -887,19 +983,19 @@ async function loadCerebrasModels(savedModel) {
             throw new Error('利用可能なチャットモデルがありません');
         }
         applyModels(models);
-        showCerebrasKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showCerebrasKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (error) {
         clearTimeout(timeoutId);
         applyModels(CEREBRAS_FALLBACK_MODELS);
         if (error.name !== 'AbortError') {
-            showCerebrasKeyStatus(`⚠️ モデル取得失敗: ${error.message}`, 'error');
+            showCerebrasKeyStatus(`モデル取得失敗: ${error.message}`, 'error');
         }
     }
 }
 
 async function loadPlaMoModels(savedModel) {
     const select = elements.plamoModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.plamoApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -943,19 +1039,19 @@ async function loadPlaMoModels(savedModel) {
             throw new Error('利用可能なチャットモデルがありません');
         }
         applyModels(models);
-        showPlaMoKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showPlaMoKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (error) {
         clearTimeout(timeoutId);
         applyModels(PLAMO_FALLBACK_MODELS);
         if (error.name !== 'AbortError') {
-            showPlaMoKeyStatus(`⚠️ モデル取得失敗: ${error.message}`, 'error');
+            showPlaMoKeyStatus(`モデル取得失敗: ${error.message}`, 'error');
         }
     }
 }
 
 async function loadOpenCodeGoModels(savedModel) {
     const select = elements.opencodeGoModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     const applyModels = (models) => {
         select.innerHTML = '';
@@ -994,12 +1090,12 @@ async function loadOpenCodeGoModels(savedModel) {
             throw new Error('利用可能なモデルがありません');
         }
         applyModels(models);
-        showOpenCodeGoKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showOpenCodeGoKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
     } catch (error) {
         clearTimeout(timeoutId);
         applyModels(OPENCODE_GO_FALLBACK_MODELS);
         if (error.name !== 'AbortError') {
-            showOpenCodeGoKeyStatus(`⚠️ モデル取得失敗: ${error.message}`, 'error');
+            showOpenCodeGoKeyStatus(`モデル取得失敗: ${error.message}`, 'error');
         }
     }
 }
@@ -1018,7 +1114,7 @@ function resetLolipopModels(message = 'APIキーを入力してモデル一覧�
 
 async function loadLolipopModels(apiKey, savedModel) {
     const request = ++lolipopModelsRequest;
-    resetLolipopModels(apiKey ? '読み込み中...' : undefined);
+    resetLolipopModels(apiKey ? '読み込み中…' : undefined);
     if (!apiKey) return false;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -1048,12 +1144,12 @@ async function loadLolipopModels(apiKey, savedModel) {
         select.value = models.includes(savedModel) ? savedModel : models[0];
         select.disabled = false;
         lolipopModelsKey = apiKey;
-        showLolipopKeyStatus(`✅ ${models.length}件のモデルを取得しました`, 'success');
+        showLolipopKeyStatus(`${models.length}件のモデルを取得しました`, 'success');
         return true;
     } catch (error) {
         if (request !== lolipopModelsRequest) return false;
         resetLolipopModels('モデル一覧を再取得してください');
-        showLolipopKeyStatus(`⚠️ モデル取得失敗: ${error.name === 'AbortError' ? '接続がタイムアウトしました' : error.message}`, 'error');
+        showLolipopKeyStatus(`モデル取得失敗: ${error.name === 'AbortError' ? '接続がタイムアウトしました' : error.message}`, 'error');
         return false;
     } finally {
         clearTimeout(timeoutId);
@@ -1094,7 +1190,7 @@ function syncOpenRouterModelTitle() {
 
 async function loadOpenRouterModels(savedModel) {
     const select = elements.openrouterModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     try {
         const response = await fetchModels('https://openrouter.ai/api/v1/models');
@@ -1214,17 +1310,29 @@ async function checkTranslationState() {
         if (!tab?.id) return;
 
         await bindTab(tab.id);
+        if (tab.url) {
+            const url = new URL(tab.url);
+            byId('current-host').textContent = url.hostname || (url.protocol === 'file:' ? 'ローカルファイル' : '');
+            byId('current-host').title = byId('current-host').textContent;
+            restrictedPage = !['http:', 'https:', 'file:'].includes(url.protocol) ||
+                url.hostname === 'chromewebstore.google.com';
+            renderActions();
+            if (restrictedPage) {
+                showStatus('このページでは翻訳できません。通常のウェブページで開いてください。', 'info');
+                return;
+            }
+        }
         const response = await chrome.tabs.sendMessage(tab.id, {
             type: 'GET_TRANSLATION_STATE'
         }, { frameId: 0 }).catch(() => null);
 
         if (response) {
-            if (response.isTranslated) {
-                elements.restoreBtn.classList.remove('hidden');
-            }
+            canRestore = !!response.isTranslated;
+            renderActions();
             if (response.isTranslating) {
                 activeOperationId = response.operationId;
                 setTranslating(true);
+                if (response.progress) updateProgress(response.progress.current, response.progress.total, response.progress.phase);
             }
         }
     } catch (error) {
@@ -1236,13 +1344,13 @@ async function checkTranslationState() {
  * イベントリスナーのセットアップ
  */
 function setupEventListeners() {
+    setUpNavigation();
     // プロバイダー切り替え
     elements.apiProvider.addEventListener('change', async () => {
         const provider = elements.apiProvider.value;
         updateProviderUI(provider);
-        providerDirty = true;
-        elements.translateBtn.disabled = true;
-        showStatus('プロバイダーの変更を保存してから翻訳してください', 'info');
+        updateOptions();
+        markDirty();
 
         if (provider === 'gemini') {
             const saved = await settingsStorage.get(['apiKey', 'model']);
@@ -1277,8 +1385,7 @@ function setupEventListeners() {
 
     // Gemini モデル一覧の再取得
     elements.geminiRefresh.addEventListener('click', async () => {
-        const saved = await settingsStorage.get(['apiKey', 'model']);
-        await loadGeminiModels(saved.apiKey, saved.model);
+        await loadGeminiModels(elements.apiKey.value.trim(), elements.modelSelect.value);
     });
 
     // ローカルAPI モデル一覧の再取得
@@ -1286,7 +1393,7 @@ function setupEventListeners() {
         const btn = elements.lmstudioRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             await permitEndpoint(elements.lmstudioEndpoint.value || 'http://localhost:1234', true);
             const saved = await settingsStorage.get(['lmstudioModel']);
@@ -1305,66 +1412,51 @@ function setupEventListeners() {
         await loadLMStudioModels(saved.lmstudioModel);
     });
 
-    elements.contextParallelism.addEventListener('change', async () => {
-        try { await settingsStorage.set({ contextParallelism: normalizeContextParallelism(elements.contextParallelism.value) }); }
-        catch (error) { showStatus('並列数を保存できませんでした', 'error'); }
-    });
+    for (const [field, key, parse] of [
+        [elements.contextParallelism, 'contextParallelism', normalizeContextParallelism],
+        [elements.batchSize, 'batchMaxChars', Number]
+    ]) {
+        field.addEventListener('change', async () => {
+            const value = field.value;
+            try {
+                await settingsStorage.set({ [key]: parse(value) });
+                savedOptions.set(field, value);
+            } catch {
+                if (field.value === value) field.value = savedOptions.get(field);
+                showMessage(elements.settingsStatus, '詳細設定を保存できませんでした。', 'error');
+            }
+        });
+    }
     elements.contextAwareParallel.addEventListener('change', async () => {
         try { await settingsStorage.set({ contextAwareParallel: elements.contextAwareParallel.checked }); }
-        catch (error) { elements.contextAwareParallel.checked = !elements.contextAwareParallel.checked; showStatus('設定を保存できませんでした', 'error'); }
-        elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
+        catch (error) { elements.contextAwareParallel.checked = !elements.contextAwareParallel.checked; showMessage(elements.settingsStatus, '設定を保存できませんでした', 'error'); }
+        updateOptions();
     });
 
-    elements.batchSize.addEventListener('change', async () => {
-        await settingsStorage.set({ batchMaxChars: parseInt(elements.batchSize.value, 10) });
-    });
-
-    // APIキーの表示/非表示（Gemini）
-    elements.toggleKey.addEventListener('click', () => {
-        const isPassword = elements.apiKey.type === 'password';
-        elements.apiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-
-    // APIキーの表示/非表示（OpenRouter）
-    elements.toggleOpenrouterKey.addEventListener('click', () => {
-        const isPassword = elements.openrouterApiKey.type === 'password';
-        elements.openrouterApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleOpenrouterIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-
-    elements.toggleSambanovaKey.addEventListener('click', () => {
-        const isPassword = elements.sambanovaApiKey.type === 'password';
-        elements.sambanovaApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleSambanovaIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-
-    elements.toggleNvidiaKey.addEventListener('click', () => {
-        const isPassword = elements.nvidiaApiKey.type === 'password';
-        elements.nvidiaApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleNvidiaIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-    elements.toggleCerebrasKey.addEventListener('click', () => {
-        const isPassword = elements.cerebrasApiKey.type === 'password';
-        elements.cerebrasApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleCerebrasIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-    elements.togglePlamoKey.addEventListener('click', () => {
-        const isPassword = elements.plamoApiKey.type === 'password';
-        elements.plamoApiKey.type = isPassword ? 'text' : 'password';
-        elements.togglePlamoIcon.textContent = isPassword ? '🔒' : '👁';
-    });
-    elements.toggleOpencodeGoKey.addEventListener('click', () => {
-        const isPassword = elements.opencodeGoApiKey.type === 'password';
-        elements.opencodeGoApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleOpencodeGoIcon.textContent = isPassword ? '🔒' : '👁';
-    });
+    // APIキーはフォーカスが離れたときに再び隠す。
+    for (const [key] of Object.values(providerFields)) {
+        if (key === 'lmstudioEndpoint') continue;
+        const suffix = key === 'apiKey' ? '' : key.slice(0, -6);
+        const button = elements['toggle' + suffix.charAt(0).toUpperCase() + suffix.slice(1) + 'Key'];
+        const field = elements[key];
+        const conceal = hidden => {
+            field.type = hidden ? 'password' : 'text';
+            button.setAttribute('aria-pressed', String(!hidden));
+            button.setAttribute('aria-label', hidden ? 'APIキーを表示' : 'APIキーを隠す');
+            button.querySelector('span').textContent = hidden ? '表示' : '隠す';
+        };
+        button.addEventListener('click', () => conceal(field.type !== 'password'));
+        field.addEventListener('blur', event => {
+            if (event.relatedTarget !== button && field.type === 'text') conceal(true);
+        });
+        button.addEventListener('blur', () => { if (field.type === 'text') conceal(true); });
+    }
 
     elements.sambanovaRefresh.addEventListener('click', async () => {
         const btn = elements.sambanovaRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             const saved = await settingsStorage.get(['sambanovaModel']);
             await loadSambaNovaModels(saved.sambanovaModel);
@@ -1378,7 +1470,7 @@ function setupEventListeners() {
         const btn = elements.nvidiaRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             const saved = await settingsStorage.get(['nvidiaModel']);
             await loadNvidiaModels(saved.nvidiaModel);
@@ -1391,7 +1483,7 @@ function setupEventListeners() {
         const btn = elements.cerebrasRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             const saved = await settingsStorage.get(['cerebrasModel']);
             await loadCerebrasModels(saved.cerebrasModel);
@@ -1404,7 +1496,7 @@ function setupEventListeners() {
         const btn = elements.plamoRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             const saved = await settingsStorage.get(['plamoModel']);
             await loadPlaMoModels(saved.plamoModel);
@@ -1417,7 +1509,7 @@ function setupEventListeners() {
         const btn = elements.opencodeGoRefresh;
         btn.disabled = true;
         const originalText = btn.querySelector('.btn-text').textContent;
-        btn.querySelector('.btn-text').textContent = '⏳ 取得中...';
+        btn.querySelector('.btn-text').textContent = '取得中…';
         try {
             const saved = await settingsStorage.get(['opencodeGoModel']);
             await loadOpenCodeGoModels(saved.opencodeGoModel);
@@ -1428,11 +1520,6 @@ function setupEventListeners() {
     });
 
     elements.openrouterModelSelect.addEventListener('change', syncOpenRouterModelTitle);
-    elements.toggleLolipopKey.addEventListener('click', () => {
-        const isPassword = elements.lolipopApiKey.type === 'password';
-        elements.lolipopApiKey.type = isPassword ? 'text' : 'password';
-        elements.toggleLolipopIcon.textContent = isPassword ? '🔒' : '👁';
-    });
     elements.lolipopApiKey.addEventListener('input', () => {
         ++lolipopModelsRequest;
         resetLolipopModels();
@@ -1474,16 +1561,24 @@ function setupEventListeners() {
 
     // 自動翻訳トグル
     elements.autoTranslate.addEventListener('change', async () => {
-        await settingsStorage.set({ autoTranslate: elements.autoTranslate.checked });
+        try { await settingsStorage.set({ autoTranslate: elements.autoTranslate.checked }); }
+        catch {
+            elements.autoTranslate.checked = !elements.autoTranslate.checked;
+            showStatus('自動翻訳の設定を保存できませんでした。', 'error');
+        }
     });
 
     // 詳細ログトグル
     elements.verboseLog.addEventListener('change', async () => {
-        await settingsStorage.set({ verboseLog: elements.verboseLog.checked });
+        try { await settingsStorage.set({ verboseLog: elements.verboseLog.checked }); }
+        catch {
+            elements.verboseLog.checked = !elements.verboseLog.checked;
+            showMessage(elements.adminStatus, 'ログの設定を保存できませんでした。', 'error');
+        }
     });
 
     // 使用量表示トグル
-    elements.toggleUsage.addEventListener('click', toggleUsageViewer);
+    byId('refresh-usage').addEventListener('click', loadUsage);
 
     // 使用量リセット
     elements.clearUsage.addEventListener('click', handleClearUsage);
@@ -1492,10 +1587,11 @@ function setupEventListeners() {
     elements.clearCache.addEventListener('click', handleClearCache);
 
     // サイト別キャッシュ表示トグル
-    elements.toggleCacheSites.addEventListener('click', toggleCacheSitesPanel);
+    elements.cacheSitesPanel.addEventListener('toggle', () => { if (elements.cacheSitesPanel.open) loadCacheSites(); });
 
     // ログ表示トグル
-    elements.toggleLogs.addEventListener('click', toggleLogViewer);
+    byId('log-section').addEventListener('toggle', () => { if (byId('log-section').open) loadLogs(); });
+    byId('refresh-logs').addEventListener('click', loadLogs);
 
     // ログクリア
     elements.clearLogs.addEventListener('click', handleClearLogs);
@@ -1518,7 +1614,11 @@ function setupEventListeners() {
     // ログソースフィルター
     document.querySelectorAll('.log-src-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.log-src-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.log-src-btn').forEach(b => {
+                b.classList.remove('active');
+                b.setAttribute('aria-pressed', 'false');
+            });
+            btn.setAttribute('aria-pressed', 'true');
             btn.classList.add('active');
             logFilter.source = btn.dataset.source;
             renderFilteredLogs();
@@ -1543,6 +1643,7 @@ function setupEventListeners() {
         }
         if (message.type === 'TRANSLATION_CANCELLED') {
             setTranslating(false);
+            checkTranslationState();
             elements.progressContainer.classList.add('hidden');
         }
         if (message.type === 'TRANSLATION_ERROR') {
@@ -1555,118 +1656,75 @@ function setupEventListeners() {
  * 設定を保存する
  */
 async function saveSettings() {
-    const provider = elements.apiProvider.value;
-    const apiKey = elements.apiKey.value.trim();
-    const openrouterApiKey = elements.openrouterApiKey.value.trim();
-    const sambanovaApiKey = elements.sambanovaApiKey.value.trim();
-    const nvidiaApiKey = elements.nvidiaApiKey.value.trim();
-    const cerebrasApiKey = elements.cerebrasApiKey.value.trim();
-    const plamoApiKey = elements.plamoApiKey.value.trim();
-    const opencodeGoApiKey = elements.opencodeGoApiKey.value.trim();
-    const lolipopApiKey = elements.lolipopApiKey.value.trim();
-    const lmstudioEndpoint = (elements.lmstudioEndpoint.value || 'http://localhost:1234').trim();
-    const lmstudioModel = elements.lmstudioModelSelect.value;
-    const lmstudioSourceLang = elements.lmstudioSourceLang.value;
-    const targetLang = elements.targetLang.value;
-    const model = elements.modelSelect.value;
-    const openrouterModel = elements.openrouterModelSelect.value;
-    const sambanovaModel = elements.sambanovaModelSelect.value;
-    const nvidiaModel = elements.nvidiaModelSelect.value;
-    const cerebrasModel = elements.cerebrasModelSelect.value;
-    const plamoModel = elements.plamoModelSelect.value;
-    const opencodeGoModel = elements.opencodeGoModelSelect.value;
-    let lolipopModel = elements.lolipopModelSelect.value;
-    const batchMaxChars = parseInt(elements.batchSize.value, 10);
-
-    let activeKey, showKeyStatusFn, activeModel;
-    if (provider === 'openrouter') {
-        activeKey = openrouterApiKey;
-        activeModel = openrouterModel;
-        showKeyStatusFn = (msg, type) => showOpenrouterKeyStatus(msg, type);
-    } else if (provider === 'sambanova') {
-        activeKey = sambanovaApiKey;
-        activeModel = sambanovaModel;
-        showKeyStatusFn = (msg, type) => showSambanovaKeyStatus(msg, type);
-    } else if (provider === 'nvidia') {
-        activeKey = nvidiaApiKey;
-        activeModel = nvidiaModel;
-        showKeyStatusFn = (msg, type) => showNvidiaKeyStatus(msg, type);
-    } else if (provider === 'cerebras') {
-        activeKey = cerebrasApiKey;
-        activeModel = cerebrasModel;
-        showKeyStatusFn = (msg, type) => showCerebrasKeyStatus(msg, type);
-    } else if (provider === 'plamo') {
-        activeKey = plamoApiKey;
-        activeModel = plamoModel;
-        showKeyStatusFn = (msg, type) => showPlaMoKeyStatus(msg, type);
-    } else if (provider === 'opencodego') {
-        activeKey = opencodeGoApiKey;
-        activeModel = opencodeGoModel;
-        showKeyStatusFn = (msg, type) => showOpenCodeGoKeyStatus(msg, type);
-    } else if (provider === 'lolipop') {
-        activeKey = lolipopApiKey;
-        activeModel = lolipopModel;
-        showKeyStatusFn = showLolipopKeyStatus;
-    } else if (provider === 'lmstudio') {
-        activeKey = lmstudioEndpoint;
-        activeModel = lmstudioModel;
-        showKeyStatusFn = (msg, type) => showLMStudioKeyStatus(msg, type);
-    } else {
-        activeKey = apiKey;
-        activeModel = model;
-        showKeyStatusFn = (msg, type) => showKeyStatus(msg, type);
+    if (saving || translatingNow) return;
+    saving = true;
+    elements.saveSettings.disabled = true;
+    elements.connections.inert = true;
+    elements.discard.disabled = true;
+    let invalidField;
+    try { invalidField = await commitSettings(); }
+    finally {
+        saving = false;
+        elements.connections.inert = false;
+        elements.discard.disabled = false;
+        renderActions();
+        if (currentPanel === 'settings') invalidField?.focus();
     }
+}
 
+async function commitSettings() {
+    const provider = elements.apiProvider.value;
+    const [key, model] = providerFields[provider];
+    const keyField = elements[key];
+    const modelField = elements[model + 'Select'];
+    const activeKey = keyField.value.trim();
+    const local = provider === 'lmstudio';
     if (!activeKey) {
-        const label = provider === 'lmstudio' ? 'エンドポイントを入力してください' : 'APIキーを入力してください';
-        showKeyStatusFn(label, 'error');
-        return;
+        const status = keyField.closest?.('.field')?.querySelector('.key-status');
+        showMessage(status || elements.settingsStatus, local ? 'エンドポイントを入力してください。' : 'APIキーを入力してください。', 'error');
+        return keyField;
     }
 
     const googleTranslateApiKey = elements.googleTranslateApiKey.value.trim();
     const googlePreviewEnabled = elements.googlePreviewEnabled.checked;
     if (googlePreviewEnabled && !googleTranslateApiKey) {
-        showStatus('Googleで仮翻訳するにはGoogle Cloud TranslationのAPIキーを入力してください', 'error');
-        elements.googleTranslateApiKey.focus();
-        return;
+        showMessage(elements.settingsStatus, 'Googleで仮翻訳するにはGoogle Cloud TranslationのAPIキーを入力してください', 'error');
+        return elements.googleTranslateApiKey;
     }
     if (provider === 'lolipop') {
         // 未取得のキーでは、保存前に許可モデルを取得する。初回は保存ボタンだけでも設定できる。
-        if (lolipopModelsKey !== lolipopApiKey || elements.lolipopModelSelect.disabled) {
-            if (!await loadLolipopModels(lolipopApiKey, lolipopModel)) return;
+        if (lolipopModelsKey !== activeKey || modelField.disabled) {
+            if (!await loadLolipopModels(activeKey, modelField.value)) return keyField;
         }
-        lolipopModel = elements.lolipopModelSelect.value;
-        activeModel = lolipopModel;
     }
-    if (provider === 'lmstudio') {
-        try { await permitEndpoint(lmstudioEndpoint, true); }
-        catch (error) { showLMStudioKeyStatus(error.message, 'error'); return; }
+    const activeModel = modelField.value;
+    if (!activeModel || modelField.selectedOptions?.[0]?.disabled) {
+        showMessage(elements.settingsStatus, '一覧の読み込み後にモデルを選択してください。', 'error');
+        return modelField;
+    }
+    if (local) {
+        try { await permitEndpoint(activeKey, true); }
+        catch (error) { showLMStudioKeyStatus(error.message, 'error'); return keyField; }
     }
     const saveBtn = elements.saveSettings;
     const originalText = saveBtn.querySelector('.btn-text').textContent;
-    saveBtn.querySelector('.btn-text').textContent = '⏳ 検証中...';
+    saveBtn.querySelector('.btn-text').textContent = '接続確認中…';
     saveBtn.disabled = true;
 
     const selected = {
-        gemini: { apiKey, model }, openrouter: { openrouterApiKey, openrouterModel },
-        sambanova: { sambanovaApiKey, sambanovaModel }, nvidia: { nvidiaApiKey, nvidiaModel },
-        cerebras: { cerebrasApiKey, cerebrasModel }, plamo: { plamoApiKey, plamoModel },
-        opencodego: { opencodeGoApiKey, opencodeGoModel }, lolipop: { lolipopApiKey, lolipopModel },
-        lmstudio: { lmstudioEndpoint, lmstudioModel, lmstudioSourceLang }
+        apiProvider: provider, [key]: activeKey, [model]: activeModel,
+        ...(local ? { lmstudioSourceLang: elements.lmstudioSourceLang.value } : {}),
+        googlePreviewEnabled, googleTranslateApiKey
     };
     let saved = false;
     try {
         const translationRevision = newId();
-        await settingsStorage.set({
-            ...selected[provider], apiProvider: provider, translationRevision,
-            googlePreviewEnabled, googleTranslateApiKey, targetLang, batchMaxChars,
-            contextAwareParallel: elements.contextAwareParallel.checked,
-            contextParallelism: normalizeContextParallelism(elements.contextParallelism.value)
-        });
+        await settingsStorage.set({ ...selected, translationRevision });
         saved = true;
         savedRevision = translationRevision;
         providerDirty = elements.apiProvider.value !== provider;
-        elements.translateBtn.disabled = providerDirty || translatingNow;
+        showConnection(selected);
+        showMessage(elements.settingsStatus, '保存しました。接続を確認しています…', 'info');
         const response = await sendRuntimeMessageWithTimeout({
             type: 'TEST_API_KEY',
             apiKey: activeKey,
@@ -1675,14 +1733,17 @@ async function saveSettings() {
         });
 
         if (response.success && response.isValid) {
-            const label = provider === 'lmstudio' ? '✅ ローカルAPIに接続できました。設定を保存しました。' : '✅ APIキーが有効です。設定を保存しました。';
-            showKeyStatusFn(label, 'success');
+            showMessage(elements.settingsStatus, '保存しました。接続を確認できました。', 'success');
+            if (currentPanel === 'settings' && !providerDirty) {
+                switchPanel('translate');
+                if (!restrictedPage) showStatus('設定を保存し、接続を確認しました。', 'success');
+            }
         } else {
-            const detail = response.error || '接続テストに失敗しました';
-            showKeyStatusFn(`⚠️ 設定を保存しました。検証結果: ${detail}`, 'error');
+            const detail = response.error || '接続できませんでした。';
+            showMessage(elements.settingsStatus, `設定は保存済みです。${detail}`, 'error');
         }
     } catch (error) {
-        showKeyStatusFn(saved ? '設定を保存しました。接続確認は未完了です' : `保存失敗 ${error.message}`, saved ? 'info' : 'error');
+        showMessage(elements.settingsStatus, saved ? '設定は保存済みです。接続確認が完了しませんでした。' : `保存できませんでした。${error.message}`, saved ? 'info' : 'error');
     } finally {
         saveBtn.querySelector('.btn-text').textContent = originalText;
         saveBtn.disabled = false;
@@ -1693,7 +1754,7 @@ async function saveSettings() {
  * 翻訳を開始する
  */
 async function startTranslation() {
-    if (providerDirty) return;
+    if (providerDirty || !configured || restrictedPage || translatingNow || savingTarget) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) {
         showStatus('アクティブなタブが見つかりません', 'error');
@@ -1750,7 +1811,8 @@ async function cancelTranslation() {
     try {
         await chrome.tabs.sendMessage(tab.id, { type: 'CANCEL_TRANSLATION' }, { frameId: 0 });
         setTranslating(false);
-        showStatus('⏹ 翻訳をキャンセルしました', 'info');
+        showStatus('翻訳をキャンセルしました。', 'info');
+        await checkTranslationState();
     } catch (error) {
         setTranslating(false);
     }
@@ -1765,7 +1827,8 @@ async function restoreOriginal() {
 
     try {
         await chrome.tabs.sendMessage(tab.id, { type: 'RESTORE_ORIGINAL' }, { frameId: 0 });
-        elements.restoreBtn.classList.add('hidden');
+        canRestore = false;
+        renderActions();
         showStatus('原文に戻しました', 'success');
     } catch (error) {
         showStatus('復元に失敗しました: ' + error.message, 'error');
@@ -1777,18 +1840,14 @@ async function restoreOriginal() {
  */
 function setTranslating(translating) {
     translatingNow = translating;
-    elements.translateBtn.disabled = translating || providerDirty;
+    renderActions();
     elements.progressContainer.classList.toggle('hidden', !translating);
     elements.cancelBtn.classList.toggle('hidden', !translating);
-
     if (translating) {
-        elements.translateBtn.querySelector('.btn-text').textContent = '⏳ 翻訳中...';
-        elements.progressFill.style.width = '0%';
-        elements.progressPercent.textContent = '0%';
-        elements.progressText.textContent = '翻訳中...';
+        elements.progressPercent.textContent = '';
+        elements.progressText.textContent = '翻訳を準備中…';
+        byId('progress-bar').removeAttribute('aria-valuenow');
         elements.statusMessage.classList.add('hidden');
-    } else {
-        elements.translateBtn.querySelector('.btn-text').textContent = '✨ ページを翻訳';
     }
 }
 
@@ -1796,24 +1855,23 @@ function setTranslating(translating) {
  * 進捗を更新する
  */
 function updateProgress(current, total, phase) {
-    const percent = Math.round((current / total) * 100);
+    if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return;
+    if (!translatingNow) setTranslating(true);
+    const percent = Math.min(100, Math.max(0, Math.round(current / total * 100)));
     elements.progressFill.style.width = `${percent}%`;
     elements.progressPercent.textContent = `${percent}%`;
-    if (phase === 'finalizing') {
-        elements.progressText.textContent = `仕上げ中... (${current}/${total})`;
-    } else {
-        elements.progressText.textContent = `翻訳中... (${current}/${total})`;
-    }
+    byId('progress-bar').setAttribute('aria-valuenow', String(percent));
+    elements.progressText.textContent = `${phase === 'finalizing' ? '仕上げ中' : '翻訳中'}　${current} / ${total}件`;
 }
 
 /**
  * 翻訳完了時の処理
  */
 function onTranslationComplete() {
+    canRestore = true;
     setTranslating(false);
     elements.progressContainer.classList.add('hidden');
-    elements.restoreBtn.classList.remove('hidden');
-    showStatus('✅ 翻訳が完了しました！', 'success');
+    showStatus('翻訳が完了しました。', 'success');
 }
 
 /**
@@ -1822,134 +1880,31 @@ function onTranslationComplete() {
 function onTranslationError(error) {
     setTranslating(false);
     elements.progressContainer.classList.add('hidden');
-    showStatus(`❌ エラー: ${error}`, 'error');
+    showStatus(`翻訳できませんでした。${error}`, 'error');
+    checkTranslationState();
 }
 
-/**
- * APIキーステータスを表示（Gemini）
- */
-function showKeyStatus(message, type) {
-    elements.keyStatus.textContent = message;
-    elements.keyStatus.className = `key-status ${type}`;
-    elements.keyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.keyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-/**
- * APIキーステータスを表示（OpenRouter）
- */
-function showOpenrouterKeyStatus(message, type) {
-    elements.openrouterKeyStatus.textContent = message;
-    elements.openrouterKeyStatus.className = `key-status ${type}`;
-    elements.openrouterKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.openrouterKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-function showSambanovaKeyStatus(message, type) {
-    elements.sambanovaKeyStatus.textContent = message;
-    elements.sambanovaKeyStatus.className = `key-status ${type}`;
-    elements.sambanovaKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.sambanovaKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-function showNvidiaKeyStatus(message, type) {
-    elements.nvidiaKeyStatus.textContent = message;
-    elements.nvidiaKeyStatus.className = `key-status ${type}`;
-    elements.nvidiaKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.nvidiaKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-function showCerebrasKeyStatus(message, type) {
-    elements.cerebrasKeyStatus.textContent = message;
-    elements.cerebrasKeyStatus.className = `key-status ${type}`;
-    elements.cerebrasKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.cerebrasKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-function showPlaMoKeyStatus(message, type) {
-    elements.plamoKeyStatus.textContent = message;
-    elements.plamoKeyStatus.className = `key-status ${type}`;
-    elements.plamoKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.plamoKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-function showLolipopKeyStatus(message, type) {
-    elements.lolipopKeyStatus.textContent = message;
-    elements.lolipopKeyStatus.className = `key-status ${type}`;
-    elements.lolipopKeyStatus.classList.remove('hidden');
-}
-
-function showOpenCodeGoKeyStatus(message, type) {
-    elements.opencodeGoKeyStatus.textContent = message;
-    elements.opencodeGoKeyStatus.className = `key-status ${type}`;
-    elements.opencodeGoKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.opencodeGoKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-/**
- * ローカルAPI 接続ステータスを表示
- */
-function showLMStudioKeyStatus(message, type) {
-    elements.lmstudioKeyStatus.textContent = message;
-    elements.lmstudioKeyStatus.className = `key-status ${type}`;
-    elements.lmstudioKeyStatus.classList.remove('hidden');
-
-    setTimeout(() => {
-        elements.lmstudioKeyStatus.classList.add('hidden');
-    }, 5000);
-}
-
-/**
- * ステータスメッセージを表示
- */
-function showStatus(message, type) {
-    elements.statusMessage.textContent = message;
-    elements.statusMessage.className = `status-message ${type}`;
-    elements.statusMessage.classList.remove('hidden');
-
+// A previous success timer must never hide a newer error.
+const messageTimers = new WeakMap();
+function showMessage(node, message, type) {
+    clearTimeout(messageTimers.get(node));
+    node.textContent = message;
+    node.classList.remove('hidden', 'info', 'success', 'error');
+    node.classList.add(type);
     if (type === 'success') {
-        setTimeout(() => {
-            elements.statusMessage.classList.add('hidden');
-        }, 4000);
+        messageTimers.set(node, setTimeout(() => node.classList.add('hidden'), 4000));
     }
 }
-
-/**
- * ログビューアーの表示/非表示を切り替える
- */
-async function toggleLogViewer() {
-    const isHidden = elements.logViewer.classList.contains('hidden');
-
-    if (isHidden) {
-        elements.logViewer.classList.remove('hidden');
-        elements.toggleLogs.querySelector('.btn-text').textContent = '📋 ログを非表示';
-        await loadLogs();
-    } else {
-        elements.logViewer.classList.add('hidden');
-        elements.toggleLogs.querySelector('.btn-text').textContent = '📋 ログを表示';
-    }
-}
+function showStatus(message, type) { showMessage(elements.statusMessage, message, type); }
+const keyMessage = node => (message, type) => showMessage(node, message, type);
+const showKeyStatus = keyMessage(elements.keyStatus);
+const showSambanovaKeyStatus = keyMessage(elements.sambanovaKeyStatus);
+const showNvidiaKeyStatus = keyMessage(elements.nvidiaKeyStatus);
+const showCerebrasKeyStatus = keyMessage(elements.cerebrasKeyStatus);
+const showPlaMoKeyStatus = keyMessage(elements.plamoKeyStatus);
+const showOpenCodeGoKeyStatus = keyMessage(elements.opencodeGoKeyStatus);
+const showLolipopKeyStatus = keyMessage(elements.lolipopKeyStatus);
+const showLMStudioKeyStatus = keyMessage(elements.lmstudioKeyStatus);
 
 /**
  * ログを読み込む（最大200件取得してフィルタリング用にキャッシュ）
@@ -1998,7 +1953,7 @@ function renderFilteredLogs() {
         return `
             <div class="log-entry">
                 <div class="log-entry-header">
-                    <span class="log-badge ${log.level}">${log.level}</span>
+                    <span class="log-badge ${escapeHtml(log.level)}">${escapeHtml(log.level)}</span>
                     <span class="log-source">${escapeHtml(log.source)}</span>
                     <span class="log-time">${time}</span>
                 </div>
@@ -2012,50 +1967,26 @@ function renderFilteredLogs() {
 /**
  * ログをクリアする
  */
-async function handleClearLogs() {
+async function clearData(button, question, message, refresh) {
+    if (!window.confirm(question)) return;
+    button.disabled = true;
     try {
-        await sendRuntimeMessageWithTimeout({ type: 'CLEAR_LOGS' });
-        allFetchedLogs = [];
-        elements.logList.innerHTML = '<p class="log-empty">ログはありません</p>';
+        const reply = await sendRuntimeMessageWithTimeout(message);
+        if (!reply?.success) throw new Error(reply?.error || '削除できませんでした。');
+        await refresh();
+        showMessage(elements.adminStatus, '削除しました。', 'success');
     } catch (error) {
-        console.error('Failed to clear logs:', error);
-    }
+        showMessage(elements.adminStatus, error.message, 'error');
+    } finally { button.disabled = false; }
 }
 
-/**
- * 使用量ビューアーの表示/非表示を切り替える
- */
-async function toggleUsageViewer() {
-    const isHidden = elements.usageViewer.classList.contains('hidden');
-    if (isHidden) {
-        elements.usageViewer.classList.remove('hidden');
-        elements.toggleUsage.querySelector('.btn-text').textContent = '📊 使用量を非表示';
-        await loadUsage();
-    } else {
-        elements.usageViewer.classList.add('hidden');
-        elements.toggleUsage.querySelector('.btn-text').textContent = '📊 使用量を表示';
-    }
+function handleClearLogs() {
+    return clearData(elements.clearLogs, '記録したログをすべて削除しますか？', { type: 'CLEAR_LOGS' }, loadLogs);
 }
 
-/**
- * 翻訳キャッシュをクリアする（全サイト）
- */
-async function handleClearCache() {
-    try {
-        const btn = elements.clearCache;
-        btn.disabled = true;
-        btn.querySelector('.btn-text').textContent = '🗑 クリア中...';
-        await sendRuntimeMessageWithTimeout({ type: 'CLEAR_CACHE' });
-        btn.querySelector('.btn-text').textContent = '✅ クリア完了';
-        loadCacheSites();
-        setTimeout(() => {
-            btn.querySelector('.btn-text').textContent = '🗑 全キャッシュをクリア';
-            btn.disabled = false;
-        }, 2000);
-    } catch (error) {
-        elements.clearCache.querySelector('.btn-text').textContent = '🗑 全キャッシュをクリア';
-        elements.clearCache.disabled = false;
-    }
+function handleClearCache() {
+    return clearData(elements.clearCache, '全サイトの翻訳キャッシュを削除しますか？ 再翻訳時に API 料金が発生する場合があります。',
+        { type: 'CLEAR_CACHE' }, loadCacheSites);
 }
 
 /**
@@ -2084,65 +2015,31 @@ function renderCacheSites(sites) {
         const sizeKB = (site.size / 1024).toFixed(1);
         const row = document.createElement('div');
         row.className = 'cache-site-row';
-        row.innerHTML = `
-            <span class="cache-site-host" title="${site.host}">${site.host}</span>
-            <span class="cache-site-stats">${site.count}件 (${sizeKB}KiB / ${((site.maxBytes || 20 * 1024 * 1024) / 1024 / 1024).toFixed(0)}MiB)</span>
-            <button class="btn btn-danger btn-xs cache-site-delete" data-host="${site.host}">
-                <span class="btn-text">削除</span>
-            </button>
-        `;
-        row.querySelector('.cache-site-delete').addEventListener('click', async (e) => {
-            const btn = e.currentTarget;
-            const host = btn.dataset.host;
-            btn.disabled = true;
-            btn.querySelector('.btn-text').textContent = '...';
-            try {
-                await sendRuntimeMessageWithTimeout({ type: 'CLEAR_CACHE', host });
-                row.remove();
-                // リストが空になったらメッセージ表示
-                if (list.children.length === 0) {
-                    list.innerHTML = '<div class="cache-site-empty">キャッシュされたサイトはありません</div>';
-                }
-            } catch {
-                btn.disabled = false;
-                btn.querySelector('.btn-text').textContent = '削除';
-            }
-        });
+        const host = document.createElement('span');
+        host.className = 'cache-site-host';
+        host.textContent = site.host;
+        host.title = site.host;
+        const stats = document.createElement('span');
+        stats.className = 'cache-site-stats';
+        stats.textContent = `${site.count}件　${sizeKB} KiB / ${((site.maxBytes || 20 * 1024 * 1024) / 1024 / 1024).toFixed(0)} MiB`;
+        const button = document.createElement('button');
+        button.className = 'cache-site-delete';
+        button.textContent = '削除';
+        button.setAttribute('aria-label', `${site.host} のキャッシュを削除`);
+        button.addEventListener('click', () => clearData(button, `${site.host} の翻訳キャッシュを削除しますか？`,
+            { type: 'CLEAR_CACHE', host: site.host }, loadCacheSites));
+        row.append(host, stats, button);
         list.appendChild(row);
-    }
-}
-
-/**
- * サイト別キャッシュパネルの表示/非表示を切り替える
- */
-function toggleCacheSitesPanel() {
-    const list = elements.cacheSitesList;
-    const btn = elements.toggleCacheSites;
-    if (list.style.display === 'none') {
-        list.style.display = '';
-        btn.querySelector('.btn-text').textContent = '▲ 閉じる';
-        loadCacheSites();
-    } else {
-        list.style.display = 'none';
-        btn.querySelector('.btn-text').textContent = '▼ 表示';
     }
 }
 
 /**
  * 使用量をリセットする
  */
-async function handleClearUsage() {
-    try {
-        await sendRuntimeMessageWithTimeout({ type: 'CLEAR_USAGE' });
-        elements.usageContent.innerHTML = '<p class="usage-empty">使用データがありません</p>';
-    } catch (error) {
-        console.error('Failed to clear usage:', error);
-    }
+function handleClearUsage() {
+    return clearData(elements.clearUsage, '全モデルの使用量をリセットしますか？', { type: 'CLEAR_USAGE' }, loadUsage);
 }
 
-/**
- * 使用量データを読み込んで表示する
- */
 async function loadUsage() {
     try {
         const response = await sendRuntimeMessageWithTimeout({ type: 'GET_USAGE' });
@@ -2178,8 +2075,9 @@ function renderUsage(usage, pricing) {
             : String(n);
 
     const formatCost = c => {
-        if (c === null) return 'N/A';
-        return c < 0.0001 ? '< $0.0001' : `$${c.toFixed(4)}`;
+        if (c === null) return '未集計';
+        if (c === 0) return '$0';
+        return c < 0.0001 ? '$0.0001 未満' : `$${c.toFixed(4)}`;
     };
 
     const since = new Date(usage.since).toLocaleString('ja-JP', {
@@ -2198,17 +2096,17 @@ function renderUsage(usage, pricing) {
     elements.usageContent.innerHTML = `
         <div class="usage-cost-row">
             <span class="usage-cost-label">推定コスト</span>
-            <span class="usage-cost-value">${formatCost(totalCost)}</span>
-            <span class="usage-cost-note">価格テーブル登録モデルのみ集計</span>
+            <span class="usage-cost-value">${formatCost(modelRows.some(row => row.cost !== null) ? totalCost : null)}</span>
+            <span class="usage-cost-note">単価を登録したモデルのみ集計</span>
         </div>
         <div class="usage-stats">
             <div class="usage-stat">
                 <span class="usage-stat-value">${formatTokens(usage.totalInputTokens)}</span>
-                <span class="usage-stat-label">入力 tokens</span>
+                <span class="usage-stat-label">入力トークン</span>
             </div>
             <div class="usage-stat">
                 <span class="usage-stat-value">${formatTokens(usage.totalOutputTokens)}</span>
-                <span class="usage-stat-label">出力 tokens</span>
+                <span class="usage-stat-label">出力トークン</span>
             </div>
             <div class="usage-stat">
                 <span class="usage-stat-value">${usage.totalRequests.toLocaleString()}</span>
