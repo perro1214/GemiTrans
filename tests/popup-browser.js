@@ -14,7 +14,11 @@ const usage = {
     since: '2026-12-01T00:00:00Z'
 };
 const page = { id: 12, url: 'https://docs.example.org/article' };
+if (scenario === 'restricted') page.url = 'chrome://extensions/';
 const messages = [];
+let failStorage = false;
+let cancelled = false;
+let resumeFetch;
 let receive;
 let job;
 let restored = false;
@@ -28,7 +32,10 @@ window.fetch = async () => Response.json({
 const extension = {
     storage: { local: {
         get: async keys => Object.fromEntries(keys.map(key => [key, sample[key]])),
-        set: async changes => Object.assign(sample, changes)
+        set: async changes => {
+            if (failStorage) throw new Error('Test storage unavailable');
+            Object.assign(sample, changes);
+        }
     }},
     commands: { getAll: async () => [{ name: 'translate-page', shortcut: 'Alt+T' }] },
     webNavigation: { getFrame: async () => ({ documentId: 'main-doc' }) },
@@ -36,7 +43,9 @@ const extension = {
     tabs: {
         query: async () => [page],
         sendMessage: async (_id, message) => {
+            if (message.type === 'CANCEL_TRANSLATION') cancelled = true;
             if (message.type === 'START_TRANSLATION') job = message;
+            if (message.type === 'GET_TRANSLATION_STATE' && scenario === 'translated') return { isTranslated: true };
             if (message.type === 'RESTORE_ORIGINAL') restored = true;
             if (message.type === 'GET_TRANSLATION_STATE' && scenario === 'progress') {
                 return { isTranslating: true, operationId: 'started', progress: { current: 61, total: 100 } };
@@ -70,7 +79,8 @@ const notify = (type, props = {}) => receive({ type, tabId: page.id, documentId:
     operationId: job.operationId, ...props }, {});
 function checkWidth() {
     const width = document.body.clientWidth;
-    check(width === 392 && document.body.scrollWidth <= width, 'unexpected popup width or horizontal scroll');
+    check(width === Math.min(392, document.documentElement.clientWidth) && document.body.scrollWidth <= width,
+        'unexpected popup width or horizontal scroll ' + width + ' / ' + document.body.scrollWidth);
     for (const el of document.querySelectorAll('button,select,input')) {
         if (el.getClientRects().length) check(el.getBoundingClientRect().right <= width, 'overflow ' + el.id);
     }
@@ -94,7 +104,41 @@ async function test() {
         $('tab-usage').click();
         await tick();
         check($('usage-content').textContent.includes('42'), 'usage totals');
-    } else if (scenario === 'test') {
+    } else if (scenario === 'translated') {
+        check(visible('restore-btn') && visible('translate-btn') && $('translate-btn').textContent.includes('再翻訳'), 'translated state');
+    } else if (scenario === 'restricted') {
+        check($('translate-btn').disabled && visible('status-message'), 'browser page restricted');
+    } else if (scenario === 'errors') {
+        failStorage = true;
+        setField('target-lang', 'English');
+        await tick();
+        check($('target-lang').value === '日本語' && visible('status-message'), 'restore target on error');
+        $('edit-service').click();
+        $('advanced').open = true;
+        setField('batch-size', '8000');
+        await tick();
+        check($('batch-size').value === '3000' && visible('settings-status'), 'restore batch size on error');
+        failStorage = false;
+        setField('api-key', '');
+        $('save-settings').click();
+        await tick();
+        check(visible('key-status') && document.activeElement === $('api-key'), 'focus missing key');
+        const fetchModels = window.fetch;
+        window.fetch = () => new Promise(resolve => { resumeFetch = () => resolve(fetchModels()); });
+        setField('api-provider', 'openrouter');
+        setField('openrouter-api-key', 'fixture-key');
+        await tick();
+        $('save-settings').click();
+        await tick();
+        check(sample.apiProvider === 'gemini' && !messages.some(m => m.type === 'TEST_API_KEY'), 'never save loading text');
+        resumeFetch();
+        await tick();
+        failStorage = true;
+        $('save-settings').click();
+        await tick();
+        check(sample.apiProvider === 'gemini' && visible('discard-settings') &&
+            $('settings-status').classList.contains('error'), 'draft stays editable on save failure');
+    } else if (scenario === 'test' || scenario === 'narrow') {
         check(!visible('setup-btn') && visible('translate-btn'), 'configured state');
         check($('current-host').textContent === 'docs.example.org', 'host only');
         check($('target-lang').options.length >= 30, 'target languages');
@@ -111,6 +155,12 @@ async function test() {
         $('restore-btn').click();
         await tick();
         check(restored && !visible('restore-btn'), 'original restored');
+        $('translate-btn').click();
+        await tick();
+        check($('save-settings').disabled && $('target-lang').disabled, 'lock during translation');
+        $('cancel-btn').click();
+        await tick();
+        check(cancelled && !visible('cancel-btn') && !$('save-settings').disabled, 'cancel translation');
         $('tab-translate').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
         check(visible('settings-section') && $('tab-settings') === document.activeElement, 'keyboard navigation');
         $('toggle-key').click();
@@ -126,6 +176,9 @@ async function test() {
                 'provider field ' + option.value);
         }
         check(sample.apiProvider === 'gemini' && visible('discard-settings'), 'draft isolated');
+        $('tab-translate').click();
+        check(visible('setup-btn') && !visible('translate-btn'), 'draft requires review');
+        $('setup-btn').click();
         $('discard-settings').click();
         await tick();
         check($('api-provider').value === 'gemini', 'discard draft');

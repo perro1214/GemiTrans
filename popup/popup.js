@@ -26,7 +26,6 @@ const elements = {
     openrouterKeyField: document.getElementById('openrouter-key-field'),
     openrouterApiKey: document.getElementById('openrouter-api-key'),
     toggleOpenrouterKey: document.getElementById('toggle-openrouter-key'),
-    openrouterKeyStatus: document.getElementById('openrouter-key-status'),
     openrouterModelField: document.getElementById('openrouter-model-field'),
     openrouterModelSelect: document.getElementById('openrouter-model-select'),
     // SambaNova
@@ -182,6 +181,8 @@ let canRestore = false;
 let configured = false;
 let restrictedPage = false;
 let saving = false;
+let savingTarget = false;
+const savedOptions = new WeakMap();
 let savedTarget = '日本語';
 let currentPanel = 'translate';
 const byId = id => document.getElementById(id);
@@ -223,9 +224,9 @@ function renderActions() {
     translateBtn.classList.toggle('secondary', canRestore);
     translateBtn.classList.toggle('primary', !canRestore);
     translateBtn.querySelector('.btn-text').textContent = canRestore ? '再翻訳' : 'このページを翻訳';
-    translateBtn.disabled = translatingNow || providerDirty || restrictedPage;
+    translateBtn.disabled = translatingNow || providerDirty || restrictedPage || savingTarget;
     restoreBtn.classList.toggle('hidden', translatingNow || !canRestore);
-    elements.targetLang.disabled = translatingNow;
+    elements.targetLang.disabled = translatingNow || savingTarget;
     elements.discard.classList.toggle('hidden', !providerDirty);
     elements.saveSettings.disabled = saving || translatingNow;
     if (!saving) elements.saveSettings.querySelector('.btn-text').textContent = translatingNow
@@ -239,10 +240,11 @@ function showConnection(settings) {
     const name = [...elements.apiProvider.options].find(option => option.value === provider)?.textContent || provider;
     configured = provider === 'lmstudio' || !!settings[key] && (provider !== 'lolipop' || !!settings[model]);
     const modelId = settings[model] || '標準モデル';
-    byId('service-label').textContent = configured ? name : '翻訳サービスが未設定です';
-    byId('model-label').textContent = configured ? modelId : 'APIキーまたはローカルの接続先が必要です。';
+    byId('setup-hint').classList.toggle('hidden', configured);
+    byId('service-label').textContent = name;
+    byId('model-label').textContent = modelId;
     byId('model-label').title = configured ? modelId : '';
-    byId('edit-service').classList.toggle('unconfigured', !configured);
+    byId('edit-service').classList.toggle('hidden', !configured);
     byId('preview-note').classList.toggle('hidden', !settings.googlePreviewEnabled);
     const source = byId('source-label');
     source.textContent = '自動判定';
@@ -286,7 +288,10 @@ function setUpNavigation() {
             elements.apiProvider.focus();
         });
     }
-    elements.connections.addEventListener('input', markDirty);
+    elements.connections.addEventListener('input', event => {
+        event.target.closest('.field')?.querySelector('.key-status')?.classList.add('hidden');
+        markDirty();
+    });
     elements.connections.addEventListener('change', markDirty);
     elements.googlePreviewEnabled.addEventListener('change', updateOptions);
     elements.discard.addEventListener('click', async () => {
@@ -298,7 +303,8 @@ function setUpNavigation() {
     });
     elements.targetLang.addEventListener('change', async () => {
         const targetLang = elements.targetLang.value;
-        elements.targetLang.disabled = true;
+        savingTarget = true;
+        renderActions();
         try {
             await settingsStorage.set({ targetLang });
             savedTarget = targetLang;
@@ -306,7 +312,7 @@ function setUpNavigation() {
         } catch {
             elements.targetLang.value = savedTarget;
             showStatus('翻訳先を保存できませんでした。', 'error');
-        } finally { elements.targetLang.disabled = translatingNow; }
+        } finally { savingTarget = false; renderActions(); }
     });
 }
 const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -387,13 +393,13 @@ async function loadSettings() {
         savedTarget = result.targetLang || '日本語';
         elements.targetLang.value = savedTarget;
 
-        if (result.batchMaxChars !== undefined) {
-            elements.batchSize.value = String(result.batchMaxChars);
-        }
+        elements.batchSize.value = String(result.batchMaxChars ?? 3000);
+        savedOptions.set(elements.batchSize, elements.batchSize.value);
 
         elements.googlePreviewEnabled.checked = !!result.googlePreviewEnabled;
         elements.googleTranslateApiKey.value = result.googleTranslateApiKey || '';
         elements.contextParallelism.value = String(normalizeContextParallelism(result.contextParallelism));
+        savedOptions.set(elements.contextParallelism, elements.contextParallelism.value);
         elements.contextAwareParallel.checked = !!result.contextAwareParallel;
         elements.contextParallelism.disabled = !elements.contextAwareParallel.checked;
         elements.translationUnderline.checked = result.translationUnderline !== false;
@@ -814,7 +820,7 @@ function sortSambaNovaModels(models) {
 
 async function loadSambaNovaModels(savedModel) {
     const select = elements.sambanovaModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     const apiKey = elements.sambanovaApiKey.value.trim();
 
@@ -877,7 +883,7 @@ async function loadSambaNovaModels(savedModel) {
 
 async function loadNvidiaModels(savedModel) {
     const select = elements.nvidiaModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.nvidiaApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -933,7 +939,7 @@ async function loadNvidiaModels(savedModel) {
 
 async function loadCerebrasModels(savedModel) {
     const select = elements.cerebrasModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.cerebrasApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -989,7 +995,7 @@ async function loadCerebrasModels(savedModel) {
 
 async function loadPlaMoModels(savedModel) {
     const select = elements.plamoModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
     const apiKey = elements.plamoApiKey.value.trim();
 
     const applyModels = (models) => {
@@ -1045,7 +1051,7 @@ async function loadPlaMoModels(savedModel) {
 
 async function loadOpenCodeGoModels(savedModel) {
     const select = elements.opencodeGoModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     const applyModels = (models) => {
         select.innerHTML = '';
@@ -1184,7 +1190,7 @@ function syncOpenRouterModelTitle() {
 
 async function loadOpenRouterModels(savedModel) {
     const select = elements.openrouterModelSelect;
-    select.innerHTML = '<option disabled selected>読み込み中...</option>';
+    select.innerHTML = '<option value="" disabled selected>読み込み中…</option>';
 
     try {
         const response = await fetchModels('https://openrouter.ai/api/v1/models');
@@ -1406,22 +1412,28 @@ function setupEventListeners() {
         await loadLMStudioModels(saved.lmstudioModel);
     });
 
-    elements.contextParallelism.addEventListener('change', async () => {
-        try { await settingsStorage.set({ contextParallelism: normalizeContextParallelism(elements.contextParallelism.value) }); }
-        catch (error) { showMessage(elements.settingsStatus, '並列数を保存できませんでした', 'error'); }
-    });
+    for (const [field, key, parse] of [
+        [elements.contextParallelism, 'contextParallelism', normalizeContextParallelism],
+        [elements.batchSize, 'batchMaxChars', Number]
+    ]) {
+        field.addEventListener('change', async () => {
+            const value = field.value;
+            try {
+                await settingsStorage.set({ [key]: parse(value) });
+                savedOptions.set(field, value);
+            } catch {
+                if (field.value === value) field.value = savedOptions.get(field);
+                showMessage(elements.settingsStatus, '詳細設定を保存できませんでした。', 'error');
+            }
+        });
+    }
     elements.contextAwareParallel.addEventListener('change', async () => {
         try { await settingsStorage.set({ contextAwareParallel: elements.contextAwareParallel.checked }); }
         catch (error) { elements.contextAwareParallel.checked = !elements.contextAwareParallel.checked; showMessage(elements.settingsStatus, '設定を保存できませんでした', 'error'); }
         updateOptions();
     });
 
-    elements.batchSize.addEventListener('change', async () => {
-        try { await settingsStorage.set({ batchMaxChars: parseInt(elements.batchSize.value, 10) }); }
-        catch { showMessage(elements.settingsStatus, '文字数を保存できませんでした。', 'error'); }
-    });
-
-    // APIキーの表示/非表示（Gemini）
+    // APIキーはフォーカスが離れたときに再び隠す。
     for (const [key] of Object.values(providerFields)) {
         if (key === 'lmstudioEndpoint') continue;
         const suffix = key === 'apiKey' ? '' : key.slice(0, -6);
@@ -1649,101 +1661,50 @@ async function saveSettings() {
     elements.saveSettings.disabled = true;
     elements.connections.inert = true;
     elements.discard.disabled = true;
-    try { await commitSettings(); }
+    let invalidField;
+    try { invalidField = await commitSettings(); }
     finally {
         saving = false;
         elements.connections.inert = false;
         elements.discard.disabled = false;
         renderActions();
+        if (currentPanel === 'settings') invalidField?.focus();
     }
 }
 
 async function commitSettings() {
     const provider = elements.apiProvider.value;
-    const apiKey = elements.apiKey.value.trim();
-    const openrouterApiKey = elements.openrouterApiKey.value.trim();
-    const sambanovaApiKey = elements.sambanovaApiKey.value.trim();
-    const nvidiaApiKey = elements.nvidiaApiKey.value.trim();
-    const cerebrasApiKey = elements.cerebrasApiKey.value.trim();
-    const plamoApiKey = elements.plamoApiKey.value.trim();
-    const opencodeGoApiKey = elements.opencodeGoApiKey.value.trim();
-    const lolipopApiKey = elements.lolipopApiKey.value.trim();
-    const lmstudioEndpoint = (elements.lmstudioEndpoint.value || 'http://localhost:1234').trim();
-    const lmstudioModel = elements.lmstudioModelSelect.value;
-    const lmstudioSourceLang = elements.lmstudioSourceLang.value;
-    const model = elements.modelSelect.value;
-    const openrouterModel = elements.openrouterModelSelect.value;
-    const sambanovaModel = elements.sambanovaModelSelect.value;
-    const nvidiaModel = elements.nvidiaModelSelect.value;
-    const cerebrasModel = elements.cerebrasModelSelect.value;
-    const plamoModel = elements.plamoModelSelect.value;
-    const opencodeGoModel = elements.opencodeGoModelSelect.value;
-    let lolipopModel = elements.lolipopModelSelect.value;
-
-    let activeKey, showKeyStatusFn, activeModel;
-    if (provider === 'openrouter') {
-        activeKey = openrouterApiKey;
-        activeModel = openrouterModel;
-        showKeyStatusFn = (msg, type) => showOpenrouterKeyStatus(msg, type);
-    } else if (provider === 'sambanova') {
-        activeKey = sambanovaApiKey;
-        activeModel = sambanovaModel;
-        showKeyStatusFn = (msg, type) => showSambanovaKeyStatus(msg, type);
-    } else if (provider === 'nvidia') {
-        activeKey = nvidiaApiKey;
-        activeModel = nvidiaModel;
-        showKeyStatusFn = (msg, type) => showNvidiaKeyStatus(msg, type);
-    } else if (provider === 'cerebras') {
-        activeKey = cerebrasApiKey;
-        activeModel = cerebrasModel;
-        showKeyStatusFn = (msg, type) => showCerebrasKeyStatus(msg, type);
-    } else if (provider === 'plamo') {
-        activeKey = plamoApiKey;
-        activeModel = plamoModel;
-        showKeyStatusFn = (msg, type) => showPlaMoKeyStatus(msg, type);
-    } else if (provider === 'opencodego') {
-        activeKey = opencodeGoApiKey;
-        activeModel = opencodeGoModel;
-        showKeyStatusFn = (msg, type) => showOpenCodeGoKeyStatus(msg, type);
-    } else if (provider === 'lolipop') {
-        activeKey = lolipopApiKey;
-        activeModel = lolipopModel;
-        showKeyStatusFn = showLolipopKeyStatus;
-    } else if (provider === 'lmstudio') {
-        activeKey = lmstudioEndpoint;
-        activeModel = lmstudioModel;
-        showKeyStatusFn = (msg, type) => showLMStudioKeyStatus(msg, type);
-    } else {
-        activeKey = apiKey;
-        activeModel = model;
-        showKeyStatusFn = (msg, type) => showKeyStatus(msg, type);
-    }
-
+    const [key, model] = providerFields[provider];
+    const keyField = elements[key];
+    const modelField = elements[model + 'Select'];
+    const activeKey = keyField.value.trim();
+    const local = provider === 'lmstudio';
     if (!activeKey) {
-        const label = provider === 'lmstudio' ? 'エンドポイントを入力してください' : 'APIキーを入力してください';
-        showKeyStatusFn(label, 'error');
-        elements[providerFields[provider][0]].focus();
-        return;
+        const status = keyField.closest?.('.field')?.querySelector('.key-status');
+        showMessage(status || elements.settingsStatus, local ? 'エンドポイントを入力してください。' : 'APIキーを入力してください。', 'error');
+        return keyField;
     }
 
     const googleTranslateApiKey = elements.googleTranslateApiKey.value.trim();
     const googlePreviewEnabled = elements.googlePreviewEnabled.checked;
     if (googlePreviewEnabled && !googleTranslateApiKey) {
         showMessage(elements.settingsStatus, 'Googleで仮翻訳するにはGoogle Cloud TranslationのAPIキーを入力してください', 'error');
-        elements.googleTranslateApiKey.focus();
-        return;
+        return elements.googleTranslateApiKey;
     }
     if (provider === 'lolipop') {
         // 未取得のキーでは、保存前に許可モデルを取得する。初回は保存ボタンだけでも設定できる。
-        if (lolipopModelsKey !== lolipopApiKey || elements.lolipopModelSelect.disabled) {
-            if (!await loadLolipopModels(lolipopApiKey, lolipopModel)) return;
+        if (lolipopModelsKey !== activeKey || modelField.disabled) {
+            if (!await loadLolipopModels(activeKey, modelField.value)) return keyField;
         }
-        lolipopModel = elements.lolipopModelSelect.value;
-        activeModel = lolipopModel;
     }
-    if (provider === 'lmstudio') {
-        try { await permitEndpoint(lmstudioEndpoint, true); }
-        catch (error) { showLMStudioKeyStatus(error.message, 'error'); return; }
+    const activeModel = modelField.value;
+    if (!activeModel || modelField.selectedOptions?.[0]?.disabled) {
+        showMessage(elements.settingsStatus, '一覧の読み込み後にモデルを選択してください。', 'error');
+        return modelField;
+    }
+    if (local) {
+        try { await permitEndpoint(activeKey, true); }
+        catch (error) { showLMStudioKeyStatus(error.message, 'error'); return keyField; }
     }
     const saveBtn = elements.saveSettings;
     const originalText = saveBtn.querySelector('.btn-text').textContent;
@@ -1751,23 +1712,18 @@ async function commitSettings() {
     saveBtn.disabled = true;
 
     const selected = {
-        gemini: { apiKey, model }, openrouter: { openrouterApiKey, openrouterModel },
-        sambanova: { sambanovaApiKey, sambanovaModel }, nvidia: { nvidiaApiKey, nvidiaModel },
-        cerebras: { cerebrasApiKey, cerebrasModel }, plamo: { plamoApiKey, plamoModel },
-        opencodego: { opencodeGoApiKey, opencodeGoModel }, lolipop: { lolipopApiKey, lolipopModel },
-        lmstudio: { lmstudioEndpoint, lmstudioModel, lmstudioSourceLang }
+        apiProvider: provider, [key]: activeKey, [model]: activeModel,
+        ...(local ? { lmstudioSourceLang: elements.lmstudioSourceLang.value } : {}),
+        googlePreviewEnabled, googleTranslateApiKey
     };
     let saved = false;
     try {
         const translationRevision = newId();
-        await settingsStorage.set({
-            ...selected[provider], apiProvider: provider, translationRevision,
-            googlePreviewEnabled, googleTranslateApiKey
-        });
+        await settingsStorage.set({ ...selected, translationRevision });
         saved = true;
         savedRevision = translationRevision;
         providerDirty = elements.apiProvider.value !== provider;
-        showConnection({ ...selected[provider], apiProvider: provider, googlePreviewEnabled });
+        showConnection(selected);
         showMessage(elements.settingsStatus, '保存しました。接続を確認しています…', 'info');
         const response = await sendRuntimeMessageWithTimeout({
             type: 'TEST_API_KEY',
@@ -1798,7 +1754,7 @@ async function commitSettings() {
  * 翻訳を開始する
  */
 async function startTranslation() {
-    if (providerDirty || !configured || restrictedPage || translatingNow) return;
+    if (providerDirty || !configured || restrictedPage || translatingNow || savingTarget) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) {
         showStatus('アクティブなタブが見つかりません', 'error');
@@ -1942,7 +1898,6 @@ function showMessage(node, message, type) {
 function showStatus(message, type) { showMessage(elements.statusMessage, message, type); }
 const keyMessage = node => (message, type) => showMessage(node, message, type);
 const showKeyStatus = keyMessage(elements.keyStatus);
-const showOpenrouterKeyStatus = keyMessage(elements.openrouterKeyStatus);
 const showSambanovaKeyStatus = keyMessage(elements.sambanovaKeyStatus);
 const showNvidiaKeyStatus = keyMessage(elements.nvidiaKeyStatus);
 const showCerebrasKeyStatus = keyMessage(elements.cerebrasKeyStatus);
@@ -1998,7 +1953,7 @@ function renderFilteredLogs() {
         return `
             <div class="log-entry">
                 <div class="log-entry-header">
-                    <span class="log-badge ${log.level}">${log.level}</span>
+                    <span class="log-badge ${escapeHtml(log.level)}">${escapeHtml(log.level)}</span>
                     <span class="log-source">${escapeHtml(log.source)}</span>
                     <span class="log-time">${time}</span>
                 </div>

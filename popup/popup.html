@@ -30,45 +30,45 @@
         <div>
           <label class="label" for="target-lang">翻訳先</label>
           <select id="target-lang" class="select">
-          <option value="日本語">日本語</option>
-          <option value="English">English</option>
-          <option value="中文">中文</option>
-          <option value="한국어">한국어</option>
-          <option value="Français">Français</option>
-          <option value="Deutsch">Deutsch</option>
-          <option value="Español">Español</option>
-          <option value="Português">Português</option>
-          <option value="Italiano">Italiano</option>
-          <option value="Русский">Русский</option>
-          <option value="Türkçe">Türkçe</option>
-          <option value="العربية">العربية</option>
-          <option value="ไทย">ไทย</option>
-          <option value="Tiếng Việt">Tiếng Việt</option>
-          <option value="Bahasa Melayu">Bahasa Melayu</option>
-          <option value="Bahasa Indonesia">Bahasa Indonesia</option>
-          <option value="Filipino">Filipino</option>
-          <option value="हिन्दी">हिन्दी</option>
-          <option value="繁體中文">繁體中文</option>
-          <option value="Polski">Polski</option>
-          <option value="Čeština">Čeština</option>
-          <option value="Nederlands">Nederlands</option>
-          <option value="Khmer">Khmer</option>
-          <option value="မြန်မာ">မြန်မာ</option>
-          <option value="فارسی">فارسی</option>
-          <option value="ગુજરાતી">ગુજરાતી</option>
-          <option value="اردو">اردو</option>
-          <option value="తెలుగు">తెలుగు</option>
-          <option value="मराठी">मराठी</option>
-          <option value="עברית">עברית</option>
-          <option value="বাংলা">বাংলা</option>
-          <option value="தமிழ்">தமிழ்</option>
-          <option value="Українська">Українська</option>
-          <option value="Tibetan">Tibetan</option>
-          <option value="Kazakh">Kazakh</option>
-          <option value="Mongolian">Mongolian</option>
-          <option value="Uyghur">Uyghur</option>
-          <option value="Cantonese">Cantonese</option>
-        </select>
+            <option value="日本語">日本語</option>
+            <option value="English">English</option>
+            <option value="中文">中文</option>
+            <option value="한국어">한국어</option>
+            <option value="Français">Français</option>
+            <option value="Deutsch">Deutsch</option>
+            <option value="Español">Español</option>
+            <option value="Português">Português</option>
+            <option value="Italiano">Italiano</option>
+            <option value="Русский">Русский</option>
+            <option value="Türkçe">Türkçe</option>
+            <option value="العربية">العربية</option>
+            <option value="ไทย">ไทย</option>
+            <option value="Tiếng Việt">Tiếng Việt</option>
+            <option value="Bahasa Melayu">Bahasa Melayu</option>
+            <option value="Bahasa Indonesia">Bahasa Indonesia</option>
+            <option value="Filipino">Filipino</option>
+            <option value="हिन्दी">हिन्दी</option>
+            <option value="繁體中文">繁體中文</option>
+            <option value="Polski">Polski</option>
+            <option value="Čeština">Čeština</option>
+            <option value="Nederlands">Nederlands</option>
+            <option value="Khmer">Khmer</option>
+            <option value="မြန်မာ">မြန်မာ</option>
+            <option value="فارسی">فارسی</option>
+            <option value="ગુજરાતી">ગુજરાતી</option>
+            <option value="اردو">اردو</option>
+            <option value="తెలుగు">తెలుగు</option>
+            <option value="मराठी">मराठी</option>
+            <option value="עברית">עברית</option>
+            <option value="বাংলা">বাংলা</option>
+            <option value="தமிழ்">தமிழ்</option>
+            <option value="Українська">Українська</option>
+            <option value="Tibetan">Tibetan</option>
+            <option value="Kazakh">Kazakh</option>
+            <option value="Mongolian">Mongolian</option>
+            <option value="Uyghur">Uyghur</option>
+            <option value="Cantonese">Cantonese</option>
+          </select>
         </div>
       </div>
 
@@ -93,7 +93,8 @@
       </div>
       <div id="status-message" role="status" class="status-message hidden"></div>
 
-      <button id="edit-service" aria-label="翻訳サービスとモデルを変更">
+      <p id="setup-hint" class="hint-text hidden">APIキーまたはローカルAPIの接続先を用意してください。</p>
+      <button id="edit-service" aria-label="翻訳サービスとモデルを変更" aria-describedby="service-label model-label">
         <span class="service-info">
           <strong id="service-label">翻訳サービス</strong>
           <span id="model-label" dir="auto">設定を読み込み中…</span>
@@ -452,12 +453,12 @@
         <div class="field">
           <label class="label" for="batch-size">一度に送る文字数の目安</label>
           <select id="batch-size" class="select">
-          <option value="1500">小（1500文字）— Gemma 4 / ローカル推奨</option>
-          <option value="3000" selected>中（3000文字）— バランス</option>
-          <option value="8000">大（8000文字）— クラウド/API高速向け</option>
-          <option value="20000">特大（20000文字）— 大容量API向け</option>
-          <option value="0">無制限 — 検証用</option>
-        </select>
+            <option value="1500">小（1500文字）— Gemma 4 / ローカル推奨</option>
+            <option value="3000" selected>中（3000文字）— バランス</option>
+            <option value="8000">大（8000文字）— クラウド/API高速向け</option>
+            <option value="20000">特大（20000文字）— 大容量API向け</option>
+            <option value="0">無制限 — 検証用</option>
+          </select>
         </div>
         <div class="toggle-field">
           <label for="context-aware-parallel">文脈を保って並列翻訳</label>
@@ -516,9 +517,9 @@
             </label>
           </div>
           <div class="log-source-filters">
-            <button class="log-src-btn active" data-source="all">すべて</button>
-            <button class="log-src-btn" data-source="background">拡張機能</button>
-            <button class="log-src-btn" data-source="content">ページ</button>
+            <button class="log-src-btn active" data-source="all" aria-pressed="true">すべて</button>
+            <button class="log-src-btn" data-source="background" aria-pressed="false">拡張機能</button>
+            <button class="log-src-btn" data-source="content" aria-pressed="false">ページ</button>
           </div>
         </div>
 
