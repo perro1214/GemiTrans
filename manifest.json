@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GemiTrans",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "複数のLLMプロバイダーを使用してウェブページを翻訳するChrome拡張機能",
   "permissions": [
     "activeTab",
@@ -55,6 +55,16 @@
       "description": "ページを翻訳"
     }
   },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "fonts/inter-latin.woff2",
+        "fonts/noto-sans-cjk-jp-regular.woff2",
+        "fonts/noto-sans-cjk-jp-bold.woff2"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "content_scripts": [
     {
       "matches": [

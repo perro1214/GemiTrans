@@ -15,6 +15,7 @@ out.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as temp:
     files = Path(temp)
     shutil.copytree(root / 'icons', files / 'icons')
+    shutil.copytree(root / 'fonts', files / 'fonts')
     shutil.copytree(root / 'popup', files / 'popup')
     script = files / 'popup' / 'popup.js'
     fixture = (root / 'tests' / 'popup-browser.js').read_text(encoding='utf8')

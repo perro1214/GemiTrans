@@ -34,6 +34,13 @@ async function start() {
 async function testNavigation() {
     await start();
     checkText('Initial article');
+    const badge = document.getElementById('llm-translate-badge');
+    check(getComputedStyle(badge).fontFamily.includes('GemiTrans Inter'), 'badge font');
+    check(!getComputedStyle(article()).fontFamily.includes('GemiTrans'), 'page font changed');
+    for (const [family, sample] of [['GemiTrans Inter', '50%'], ['GemiTrans Noto Sans CJK JP', '翻訳中']]) {
+        const faces = await document.fonts.load(`600 13px "${family}"`, sample);
+        check(faces.length === 1 && faces[0].status === 'loaded', family + ' in page');
+    }
     history.pushState({}, '', '#/second');
     article().textContent = 'Pending article';
     await start();
