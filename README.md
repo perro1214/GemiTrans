@@ -18,6 +18,12 @@ Gemini など複数の LLM プロバイダーおよびローカルモデルを�
 - **高速・堅牢な通信制御**: バッチ翻訳、リトライ、ページ遷移時のキュー制御、キャンセル・原文復元
 - **キャッシュ・使用量・ログ管理**: ホスト単位の LRU キャッシュ（20MiB/サイト）、モデル別トークン／推定料金表示、開発者ログ
 
+## 1.3.2 の表示フォント
+
+ポップアップ、翻訳進捗、原文ツールチップには日本語の Noto Sans CJK JP と英数字の Inter を使用します。翻訳した本文ではサイトの書体を維持します。
+
+拡張機能には UI 用に文字を絞った WOFF2 ファイルを同梱しています。外部のフォント配信サービスには接続しません。ログや原文などに同梱範囲外の文字が含まれる場合は端末のフォントを使います。
+
 ## 1.3.1 の自動翻訳
 
 「ページを開いたら自動翻訳」がオンのとき、同じタブ内でページを切り替えると、遷移前の翻訳と遷移先の翻訳を別の処理として扱います。遷移前のキャンセルやエラーが遅れて届いても、遷移先の翻訳予約を維持します。
@@ -227,8 +233,14 @@ Chrome または Chromium と日本語フォントがある環境では `python3
 
 `python3 tests/navigation-browser.py` は、Chrome で履歴の移動、本文の差し替え、連続更新、編集欄の除外、原文復元を確認します。拡張機能のメッセージと翻訳応答はテスト用の値を使用します。
 
-GitHub Actions は push・pull request・手動実行で Node.js 22、24 と Chrome のテストを実行します。画面は `popup-screenshots` として 7 日間保持します。全テストの成功後に配布用 ZIP を作成・検査します。`dist/GemiTrans-1.3.1.zip` を展開し、`manifest.json` があるフォルダを Chrome で読み込んでください。Chrome ウェブストアへの自動公開は行いません。
+GitHub Actions は push・pull request・手動実行で Node.js 22、24 と Chrome のテストを実行します。画面は `popup-screenshots` として 7 日間保持します。全テストの成功後に配布用 ZIP を作成・検査します。`dist/GemiTrans-1.3.2.zip` を展開し、`manifest.json` があるフォルダを Chrome で読み込んでください。Chrome ウェブストアへの自動公開は行いません。
 
 ## ライセンス
 
-[MIT License](LICENSE)
+拡張機能のコードには [MIT License](LICENSE)、同梱フォントには [SIL Open Font License 1.1](fonts/OFL.txt) が適用されます。
+
+UI の文言に漢字を追加した場合は、FontTools と Brotli を使ってフォントを再生成できます。入力は [Inter Variable 4.000](https://github.com/rsms/inter/releases/tag/v4.0) と [Noto Sans CJK JP 2.004](https://github.com/notofonts/noto-cjk/tree/main/Sans) の Regular、Bold です。
+
+```bash
+python3 scripts/subset-fonts.py InterVariable.woff2 NotoSansCJK-Regular.ttc NotoSansCJK-Bold.ttc
+```

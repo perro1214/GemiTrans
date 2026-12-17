@@ -9,9 +9,11 @@ manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
 if manifest['manifest_version'] != 3 or not re.fullmatch(r'\d+(\.\d+){0,3}', manifest['version']):
     raise ValueError('Invalid MV3 manifest or version')
 
-files = {'LICENSE', 'manifest.json', manifest['background']['service_worker'],
+files = {'LICENSE', 'fonts/OFL.txt', 'manifest.json', manifest['background']['service_worker'],
          manifest['action']['default_popup'], *manifest['icons'].values(),
          *manifest['action']['default_icon'].values()}
+for group in manifest.get('web_accessible_resources', []):
+    files.update(group['resources'])
 for script in manifest['content_scripts']:
     files.update(script.get('js', []))
     files.update(script.get('css', []))
@@ -42,8 +44,8 @@ output = ROOT / 'dist' / f"GemiTrans-{manifest['version']}.zip"
 output.parent.mkdir(exist_ok=True)
 with ZipFile(output, 'w') as archive:
     for name in sorted(files):
-        if name not in {'LICENSE', 'manifest.json'} and not re.fullmatch(
-                r'(?:background|content|popup|styles|utils|icons)/[\w.-]+\.(?:js|css|html|png)', name):
+        if name not in {'LICENSE', 'fonts/OFL.txt', 'manifest.json'} and not re.fullmatch(
+                r'fonts/[\w-]+\.woff2|(?:background|content|popup|styles|utils|icons)/[\w.-]+\.(?:js|css|html|png)', name):
             raise ValueError(f'Unexpected asset {name}')
         path = ROOT / name
         if path.is_symlink() or path.resolve().relative_to(ROOT).as_posix() != name:

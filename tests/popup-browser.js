@@ -88,6 +88,24 @@ function checkWidth() {
 
 async function test() {
     await document.fonts.ready;
+    for (const [weight, sample, family] of [
+        [400, '翻訳', 'GemiTrans Noto Sans CJK JP'],
+        [600, '設定', 'GemiTrans Noto Sans CJK JP'],
+        [650, 'API 0123456789', 'GemiTrans Inter']
+    ]) {
+        const faces = await document.fonts.load(`${weight} 14px "${family}"`, sample);
+        check(faces.length === 1 && faces[0].status === 'loaded', 'missing bundled font ' + family);
+    }
+    for (const element of document.querySelectorAll('body,h1,kbd,button,select,input')) {
+        const font = getComputedStyle(element).fontFamily;
+        check(font.indexOf('GemiTrans Inter') >= 0 &&
+            font.indexOf('GemiTrans Noto Sans CJK JP') > font.indexOf('GemiTrans Inter'), 'font order ' + element.id);
+    }
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = '650 26px "GemiTrans Inter"';
+    ctx.fontKerning = 'none';
+    const widths = Array.from('0123456789', digit => ctx.measureText(digit).width);
+    check(Math.max(...widths) - Math.min(...widths) < 0.01, 'usage digits must be equally wide');
     await tick();
     checkWidth();
     check(document.body.scrollHeight <= 600, 'initial actions exceed popup height');
